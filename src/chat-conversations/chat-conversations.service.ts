@@ -30,8 +30,9 @@ export class ChatConversationsService {
     @Optional() private readonly memory?: ChatMemoryService,
   ) {}
 
-  // One page of the user's threads, most recently active first. A thread
-  // that was never written to sorts last.
+  // One page of the user's threads: every "Human needed" one first (user ask
+  // 2026-11-29), then most recently active first. A thread that was never
+  // written to sorts last.
   async list(
     userId: string,
     filter: ConversationFilter,
@@ -44,6 +45,7 @@ export class ChatConversationsService {
       this.prisma.chatConversation.findMany({
         where,
         orderBy: [
+          { needsAttention: 'desc' },
           { lastMessageAt: { sort: 'desc', nulls: 'last' } },
           { createdAt: 'desc' },
           { id: 'desc' },

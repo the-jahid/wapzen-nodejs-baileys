@@ -468,7 +468,7 @@ describe('messages in a group', () => {
       { jid: GROUP, text: 'The AI reply' },
     ]);
     const [call] = modelCalls;
-    expect(call.prompt).toContain('This chat is a WhatsApp group.');
+    expect(call.prompt).not.toContain('This chat is a WhatsApp group.');
     expect(call.messages.at(-1)?.text).toBe('Rahim: what is the price?');
 
     const thread = await threadOf(id, GROUP);

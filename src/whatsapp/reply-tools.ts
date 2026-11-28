@@ -146,8 +146,13 @@ export function toolSelection(model: BaseChatModel) {
       // The owner's tools picked for this message; null when all are offered.
       selectedTools: z.array(z.string()).nullable().default(null),
     }),
+    // A middleware only sees the context keys its schema lists: without
+    // requiredTool here it read as undefined, so a confirmed order was never
+    // forced and the model could skip create_order after the customer's yes
+    // (found 2026-11-28 in a live test: 0 of 2 orders placed).
     contextSchema: z.object({
       toolbox: z.custom<ChatToolbox | null>().optional(),
+      requiredTool: z.string().optional(),
     }),
     beforeAgent: async (state, runtime) => {
       const choices = runtime.context.toolbox?.ownerTools() ?? [];

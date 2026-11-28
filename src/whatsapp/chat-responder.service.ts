@@ -16,7 +16,6 @@ import {
 } from '../chat-agents/chat-agents.types';
 import { ChatMemoryService } from '../chat-memory/chat-memory.service';
 import {
-  gapNote,
   rowMessages,
   threadIdFor,
   type Transcript,
@@ -92,9 +91,10 @@ import {
 import {
   checkedLanguage,
   createLanguageGuard,
-  languageNote,
   languageSample,
 } from './reply-language';
+import { createFactGuard, type FactSource } from './reply-facts';
+import { withRightTotals } from './reply-totals';
 import { createLeakGuard, type ReplySource } from './reply-leak';
 import { toWhatsAppFormat } from './whatsapp-format';
 
@@ -106,11 +106,6 @@ const MAX_BURST_WAIT_MS = 8_000;
 
 // The most saved messages read at once for a chat whose memory is far behind.
 const MAX_OLDER_MESSAGES = 400;
-// Added to the owner's prompt in a group only: there, several people share one
-// chat, and the agent only hears from them when they tag it.
-const GROUP_CHAT_NOTE =
-  "This chat is a WhatsApp group. Each message starts with the name of the person who wrote it, and you only see the messages that tag you or reply to you. Answer the person who wrote to you, by name when it's clear who you're talking to.";
-
 // One chat's messages waiting to be answered together. Only one reply per chat
 // runs at a time; what arrives meanwhile waits for the next.
 type Burst = {
@@ -217,6 +212,7 @@ export class ChatResponderService {
   private confirmationCheck?: ReturnType<typeof createConfirmationCheck>;
   private languageGuard?: ReturnType<typeof createLanguageGuard>;
   private leakGuard?: ReturnType<typeof createLeakGuard>;
+  private factGuard?: ReturnType<typeof createFactGuard>;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -596,32 +592,35 @@ export class ChatResponderService {
         ownerLanguage,
         customerLanguage,
       ]);
-      // What the owner set up: the agent's prompt, their order instructions
-      // with order taking on, and passages from attached knowledge bases. The
-      // one line added for every agent is the date and time, in the zone of
-      // the agent's number. A group gets a note on how to read it. The date
-      // and the passages change with every message, so they don't go in the
-      // prompt, which Claude caches: they go after the new message
-      // (turnNotes), leaving the prompt and the chat before it cached.
+      // Only what the owner set up (user rule, 2026-11-28: no extra prompt,
+      // repeated after a live test showed longer replies without our rules):
+      // the agent's prompt, their own Agent Rules right after it, their order
+      // instructions with order taking on, the blocks for features they switched on and filled in (files,
+      // website, human help, send to team), which carry their own settings,
+      // and passages from attached knowledge bases, and last the reply-length
+      // style while the owner's "Reply short and concise" switch is on (the
+      // user asked for it back, 2026-11-29: it's their switch, like the
+      // others). A feature that is off adds nothing. No rules or notes of ours. The one line
+      // added for every agent is the date and time, in the zone of the
+      // agent's number (user asked for it, 2026-11-04). The date and the
+      // passages change with every message, so they go after the new message
+      // (turnNotes), leaving the cached prompt and the chat before it cached.
       const prompt = [
         agent.systemPrompt.trim(),
+        agent.agentRules.trim(),
         toolbox?.takesOrders ? agent.orderInstructions.trim() : '',
-        toolbox?.orderRecordPrompt ?? '',
         toolbox?.filesPrompt ?? '',
         toolbox?.websitePrompt ?? '',
         toolbox?.humanHelpPrompt ?? '',
         toolbox?.ownerSendPrompt ?? '',
-        isGroupJid(chat.peerJid) ? GROUP_CHAT_NOTE : '',
+        // A row read before the column existed has none, which means on.
         agent.shortReplies === false ? '' : SHORT_REPLY_STYLE,
-        REPLY_RULES,
       ]
         .filter(Boolean)
         .join('\n\n');
       const now = new Date();
       const timeNotes = [
         dateContext(now, zoneForPhone(agent.phoneNumber?.phoneNumber)),
-        gapNote(transcript.rows.at(-1)?.at, now),
-        languageNote(language, writtenIn),
       ];
       const turnNotes = [...timeNotes, knowledge].filter(Boolean).join('\n\n');
       // Photos go to the model only with the message they came in; history
@@ -672,18 +671,37 @@ export class ChatResponderService {
             KNOWLEDGE_INSTRUCTIONS,
             ...timeNotes,
           ].join('\n'),
-          ownerPrompt: [agent.systemPrompt, agent.orderInstructions].join(
-            '\n\n',
-          ),
+          ownerPrompt: [
+            agent.systemPrompt,
+            agent.agentRules,
+            agent.orderInstructions,
+          ].join('\n\n'),
           toolNames:
             toolbox?.definitions().map((tool) => tool.function.name) ?? [],
         },
       );
+      // Facts nobody gave the agent come out next, checked against exactly
+      // what it was given (reply-facts.ts); before the language check, which
+      // would otherwise translate them.
+      const grounded = await this.withoutInventions(apiKey, agent, draft, {
+        business: prompt,
+        functions:
+          toolbox?.definitions().map(({ function: f }) => ({
+            name: f.name,
+            description: f.description,
+          })) ?? [],
+        notes: turnNotes,
+        results: toolbox?.toolResults ?? [],
+        chat: transcript.rows.map(({ role, text }) => ({ role, text })),
+        customerText: chat.text,
+      });
       const reply = toWhatsAppFormat(
         await this.inOwnerLanguage(
           apiKey,
           agent,
-          draft || (orderNumber ? `Your order #${orderNumber} is placed.` : ''),
+          // A priced list's total is added up in code (reply-totals.ts).
+          withRightTotals(grounded) ||
+            (orderNumber ? `Your order #${orderNumber} is placed.` : ''),
           checkedLanguage(language, writtenIn, sample),
         ),
       );
@@ -1058,7 +1076,11 @@ export class ChatResponderService {
     try {
       this.ownerSendLookup ??= createOwnerSendLookup(apiKey);
       const list = await this.ownerSendLookup(
-        [agent.systemPrompt, takesOrders ? agent.orderInstructions : '']
+        [
+          agent.systemPrompt,
+          agent.agentRules,
+          takesOrders ? agent.orderInstructions : '',
+        ]
           .filter(Boolean)
           .join('\n\n'),
         {
@@ -1184,7 +1206,10 @@ export class ChatResponderService {
   private async replyLanguage(apiKey: string, agent: ReplyingAgent) {
     try {
       this.languageGuard ??= createLanguageGuard(apiKey);
-      return await this.languageGuard.languageOf(agent.systemPrompt);
+      // The owner's rules can set the language too ("always reply in Arabic").
+      return await this.languageGuard.languageOf(
+        [agent.systemPrompt, agent.agentRules].filter(Boolean).join('\n\n'),
+      );
     } catch (err) {
       this.logger.warn(
         `reading chat agent ${agent.id}'s reply language failed: ${(err as Error).message}`,
@@ -1241,6 +1266,42 @@ export class ChatResponderService {
       );
       return reply;
     }
+  }
+
+  // The reply without facts nobody gave the agent (reply-facts.ts). On unless
+  // REPLY_FACT_CHECK is "off". A failed check sends the reply as it was; each
+  // reply changed goes in the activity log with what came out.
+  private async withoutInventions(
+    apiKey: string,
+    agent: ReplyingAgent,
+    reply: string,
+    source: FactSource,
+  ) {
+    if (!reply.trim()) return reply;
+    if (this.config.get<string>('REPLY_FACT_CHECK')?.trim() === 'off') {
+      return reply;
+    }
+    let checked;
+    try {
+      this.factGuard ??= createFactGuard(apiKey);
+      checked = await this.factGuard(reply, source);
+    } catch (err) {
+      checked = {
+        text: reply,
+        invented: 'unchecked' as const,
+        error: (err as Error).message,
+      };
+    }
+    if (checked.invented === 'unchecked') {
+      this.logger.warn(
+        `fact-checking chat agent ${agent.id}'s reply failed, sent as it was: ${checked.error}`,
+      );
+    } else if (checked.invented.length) {
+      activity(
+        `AI reply fact-checked, took out ${checked.invented.length} unsupported claim(s): ${agent.user.email} - ${agent.agentName} on ${agent.phoneNumber?.phoneNumber}: ${checked.invented.join(' | ').slice(0, 300)}`,
+      );
+    }
+    return checked.text;
   }
 
   // The reply, rewritten in the owner's language when it came out in another

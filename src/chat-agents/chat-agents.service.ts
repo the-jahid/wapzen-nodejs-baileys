@@ -159,6 +159,7 @@ export class ChatAgentsService {
           websiteUrl: req.website?.website_url?.trim() ?? '',
           filesEnabled: req.files?.files_enabled ?? true,
           shortReplies: req.behavior?.short_replies ?? true,
+          agentRules: cleanText(req.behavior?.agent_rules ?? ''),
           humanInterventionDescription: cleanText(
             req.human_intervention?.human_intervention_description ?? '',
           ),
@@ -295,6 +296,9 @@ export class ChatAgentsService {
       }
       if (req.behavior?.short_replies !== undefined) {
         data.shortReplies = req.behavior.short_replies;
+      }
+      if (req.behavior?.agent_rules !== undefined) {
+        data.agentRules = cleanText(req.behavior.agent_rules);
       }
       const human = req.human_intervention;
       if (human?.human_intervention_enabled !== undefined) {

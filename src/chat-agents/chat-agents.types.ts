@@ -68,6 +68,8 @@ export function freeTrialEnded(user: PlanUser) {
 export const MAX_SYSTEM_PROMPT_CHARS = 9000;
 // Sent with every reply too, while ordering is on.
 export const MAX_ORDER_INSTRUCTIONS_CHARS = 4000;
+// Agent Rules, the owner's own rules: sent with every reply too.
+export const MAX_AGENT_RULES_CHARS = 4000;
 // A website address is stored as typed: the dashboard saves while the owner is
 // still typing it, so only its length is checked here, and an address that
 // doesn't parse simply gives the agent no website to read.
@@ -103,7 +105,7 @@ export type ChatAgentInput = {
   media?: { voice_messages_enabled?: boolean; images_enabled?: boolean };
   website?: { website_enabled?: boolean; website_url?: string };
   files?: { files_enabled?: boolean };
-  behavior?: { short_replies?: boolean };
+  behavior?: { short_replies?: boolean; agent_rules?: string };
   human_intervention?: {
     human_intervention_enabled?: boolean;
     human_intervention_description?: string;
@@ -137,9 +139,10 @@ export type ChatAgentResource = {
   website: { website_enabled: boolean; website_url: string };
   // Whether the agent sends the owner's uploaded images and files.
   files: { files_enabled: boolean };
-  // How the agent writes: short_replies = a line or two, like a person
-  // texting; off, as long as it judges best.
-  behavior: { short_replies: boolean };
+  // Agent Rules. short_replies = a line or two, like a person texting; off,
+  // as long as it judges best. agent_rules: the owner's own rules, sent right
+  // after their prompt; '' = none.
+  behavior: { short_replies: boolean; agent_rules: string };
   // When the agent should bring a person in, and the WhatsApp number it tells
   // (from its own number; optional, '' = none). On while enabled and the
   // description is filled in.
@@ -226,7 +229,10 @@ export function toResource(
       website_url: row.websiteUrl,
     },
     files: { files_enabled: row.filesEnabled },
-    behavior: { short_replies: row.shortReplies },
+    behavior: {
+      short_replies: row.shortReplies,
+      agent_rules: row.agentRules,
+    },
     human_intervention: {
       human_intervention_enabled: row.humanInterventionEnabled,
       human_intervention_description: row.humanInterventionDescription,
@@ -308,7 +314,7 @@ const SECTIONS: Record<
   media: { voice_messages_enabled: 'boolean', images_enabled: 'boolean' },
   website: { website_enabled: 'boolean', website_url: 'string' },
   files: { files_enabled: 'boolean' },
-  behavior: { short_replies: 'boolean' },
+  behavior: { short_replies: 'boolean', agent_rules: 'string' },
   human_intervention: {
     human_intervention_enabled: 'boolean',
     human_intervention_description: 'string',
@@ -373,6 +379,7 @@ export function validateCreate(req: ChatAgentInput): void {
   }
   validatePromptLength(system);
   validateOrderInstructions(req.order?.order_instructions);
+  validateAgentRules(req.behavior?.agent_rules);
   validateOrderNotifyPhone(req.order?.order_notify_phone);
   validateWebsiteUrl(req.website?.website_url);
   validateHumanIntervention(req.human_intervention);
@@ -401,6 +408,7 @@ export function validateUpdate(req: ChatAgentInput): void {
     req.website?.website_url !== undefined ||
     req.files?.files_enabled !== undefined ||
     req.behavior?.short_replies !== undefined ||
+    req.behavior?.agent_rules !== undefined ||
     req.human_intervention?.human_intervention_enabled !== undefined ||
     req.human_intervention?.human_intervention_description !== undefined ||
     req.human_intervention?.human_intervention_phone !== undefined ||
@@ -419,6 +427,7 @@ export function validateUpdate(req: ChatAgentInput): void {
   }
   validatePromptLength(system);
   validateOrderInstructions(req.order?.order_instructions);
+  validateAgentRules(req.behavior?.agent_rules);
   validateOrderNotifyPhone(req.order?.order_notify_phone);
   validateWebsiteUrl(req.website?.website_url);
   validateHumanIntervention(req.human_intervention);
@@ -475,6 +484,14 @@ function validateOrderInstructions(instructions: string | undefined) {
   ) {
     throw badRequest(
       `order.order_instructions must be at most ${MAX_ORDER_INSTRUCTIONS_CHARS} characters`,
+    );
+  }
+}
+
+function validateAgentRules(rules: string | undefined) {
+  if (rules && [...cleanText(rules)].length > MAX_AGENT_RULES_CHARS) {
+    throw badRequest(
+      `behavior.agent_rules must be at most ${MAX_AGENT_RULES_CHARS} characters`,
     );
   }
 }

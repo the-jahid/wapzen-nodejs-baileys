@@ -296,11 +296,14 @@
             "type": "object"
           },
           "behavior": {
-            "description": "How the agent writes its replies. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself.",
+            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none).",
             "properties": {
               "short_replies": {
                 "default": true,
                 "type": "boolean"
+              },
+              "agent_rules": {
+                "type": "string"
               }
             },
             "type": "object"
@@ -792,11 +795,14 @@
             "type": "object"
           },
           "behavior": {
-            "description": "How the agent writes its replies. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself.",
+            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none).",
             "properties": {
               "short_replies": {
                 "default": true,
                 "type": "boolean"
+              },
+              "agent_rules": {
+                "type": "string"
               }
             },
             "type": "object"
@@ -2615,11 +2621,14 @@
             "type": "object"
           },
           "behavior": {
-            "description": "How the agent writes its replies. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself.",
+            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none).",
             "properties": {
               "short_replies": {
                 "default": true,
                 "type": "boolean"
+              },
+              "agent_rules": {
+                "type": "string"
               }
             },
             "type": "object"

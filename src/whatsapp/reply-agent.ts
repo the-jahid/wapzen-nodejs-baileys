@@ -87,11 +87,11 @@ const confirmationPrompt = (details: string[]) =>
   [
     "You read a WhatsApp chat between a business's assistant and a customer. Set confirmed to true only if all of these hold:",
     "1. The assistant's last message sets out the whole order and asks whether to place it.",
-    `2. Nothing the order needs is missing: ${[...details, 'whatever the business asks for below'].join(', ')}. A detail counts as given once the customer gave anything for it anywhere in the chat, even if the last message doesn't repeat it: never judge whether a name is full or an address detailed enough.`,
+    `2. Nothing the order needs is missing: ${[...details, 'whatever the business asks for below'].join(', ')}. A detail counts as given once the customer gave anything for it anywhere in the chat, even if the last message doesn't repeat it: never judge whether a name is full or an address detailed enough. Only these details count: something else the assistant asked for on its own, such as a payment method the business's order instructions don't ask for, is never missing.`,
     "3. The customer's last message is a plain yes to that, in any language.",
     'Customer messages that are a yes: "yes", "ok", "correct, place it", "go ahead", "হ্যাঁ", "ঠিক আছে", "জি".',
     'Customer messages that are not a yes, so confirmed is false: "Ayesha Rahman", "House 5, Road 3, Banani", "no", "no wait, make it one pepperoni instead", "add garlic bread", "how much is it?".',
-    "If the assistant's last message gave an order number, nothing is waiting for a yes, so confirmed is false.",
+    "If the assistant's last message says an order was placed or changed, giving its order number, nothing is waiting for a yes, so confirmed is false. But a change to a placed order that the last message sets out and asks whether to make is waiting for a yes, even though it names the order's number.",
     'An order placed earlier in the chat never stops a yes to a later summary from counting: a change to that order or another order needs the same yes.',
     'Whatever the answer, set missing to the details the order still lacks from the customer, in a few words in English: never the yes itself, and empty when no detail is lacking.',
   ].join('\n');
@@ -114,18 +114,21 @@ export const REPLY_RULES = [
   "- Language: reply in the language of the customer's latest message, unless the instructions above clearly require one fixed language for every reply (such as \"always reply in Arabic\" or \"only answer in Spanish\"). When they do, write every reply in that language, even when the customer writes in another one, and switch only if the instructions above allow it. The language the instructions above are written in is not a reply language: instructions written in Portuguese, Spanish or any other language that don't require one fixed reply language mean replying in the customer's language. Earlier replies in this chat, these rules, the notes, knowledge passages and function results never decide the reply language either.",
 ].join('\n');
 
-// Added before REPLY_RULES while the agent's "Short replies" switch is on (the
-// default). Off, the model picks the length itself. The owner's own prompt
+// Added last to the reply prompt while the agent's "Reply short and concise"
+// switch is on (the default). Off, the model picks the length itself. The owner's own prompt
 // still wins when it asks for more detail.
 export const SHORT_REPLY_STYLE = [
   'Reply length: write like a real person texting on WhatsApp.',
   '- Keep every reply very short: usually one or two short sentences, often just a few words. Answer only what was asked.',
   '- No greeting or sign-off on every message, no repeating the question, no extra options or follow-up offers unless asked.',
   '- Go longer only when the person asks for details or a full list, or the instructions above ask for it (such as an order summary).',
+  // A short update with no prices summed in the head: "Total 780 Tk" for
+  // what came to 840, and saved so (live test, 2026-11-29).
+  '- An order summary, new or changed, always lists every item with its price, then the total.',
 ].join('\n');
 
-// Every chat agent answers with the same model, Claude Haiku 5.5, whatever the
-// row says. It refuses temperature, top_p and top_k, so agent.temperature
+// Every chat agent answers with Claude Haiku 5.5, unless its row names a Gemini
+// model (geminiModel below). Haiku refuses temperature, top_p and top_k, so agent.temperature
 // isn't sent. Thinking spends the same tokens as the answer, so the limits
 // above have to leave room for it or the model answers with no text.
 export function chatModel(
@@ -149,8 +152,10 @@ export type ReplyModels = Record<
   BaseChatModel
 >;
 
-// Gemini, for the chat agents whose row says provider "google" (set by hand in
-// the database, 2026-11-27: a cheaper model for one very busy paid account).
+// Gemini, for the chat agents whose model_name starts with "gemini-" (set by
+// hand in the database, 2026-11-27: a cheaper model for one very busy paid
+// account). model_provider isn't read: its check constraint allows only openai
+// and anthropic, so it stays "anthropic" on these rows.
 // Everyone else stays on Claude. Thinking at LOW keeps it cheap and quick.
 export function geminiModel(
   apiKey: string,

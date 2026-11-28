@@ -92,6 +92,9 @@ model ChatAgent {
   // files (src/agent-files). They stay uploaded.
   filesEnabled                 Boolean   @default(true) @map("files_enabled")
   shortReplies                 Boolean   @default(true) @map("short_replies")
+  // Agent Rules: the owner's own rules, sent to the model right after their
+  // prompt on every reply. '' = none. Nothing of ours is added (user rule).
+  agentRules                   String    @default("") @map("agent_rules")
   // The owner's website, which the agent reads while it replies when
   // websiteEnabled is on (src/website/website-reader.ts). Stored as typed.
   websiteUrl                   String    @default("") @map("website_url")
@@ -231,11 +234,11 @@ model ChatConversation {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
 
-  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  phoneNumber PhoneNumber?  @relation(fields: [phoneNumberId], references: [id], onDelete: SetNull)
-  chatAgent   ChatAgent?    @relation(fields: [chatAgentId], references: [id], onDelete: SetNull)
-  messages    ChatMessage[]
-  orders      Order[]
+  user            User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneNumber     PhoneNumber?         @relation(fields: [phoneNumberId], references: [id], onDelete: SetNull)
+  chatAgent       ChatAgent?           @relation(fields: [chatAgentId], references: [id], onDelete: SetNull)
+  messages        ChatMessage[]
+  orders          Order[]
   followUpResults ChatFollowUpResult[]
 
   @@index([userId, lastMessageAt(sort: Desc)])

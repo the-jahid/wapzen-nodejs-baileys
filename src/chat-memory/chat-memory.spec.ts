@@ -133,6 +133,7 @@ async function answer(
         ),
       ),
     image = false,
+    requiredTool = undefined as string | undefined,
   } = {},
 ) {
   const latest = rows.slice(-CHAT_TRANSCRIPT_MESSAGES);
@@ -159,6 +160,7 @@ async function answer(
         turnNotes: 'Today is Tuesday.',
         incomingId: incoming.id,
         toolbox,
+        requiredTool,
         older:
           latest.length < CHAT_TRANSCRIPT_MESSAGES
             ? undefined
@@ -631,6 +633,21 @@ describe('the tools of a reply', () => {
     expect(offered(app, 1)).toEqual(['tool_3', 'send_file']);
     await answer(app, thread, rowsOf(4), 'hi', { toolbox });
     expect(offered(app, 2)).toEqual(['tool_7', 'send_file']);
+  });
+
+  it('make the first call use the required one, then let the model choose', async () => {
+    const app = boot({ replies: [calls('tool_0'), 'Placed.'] });
+    const toolbox = box(names(1));
+    await answer(app, newThread(), [], 'yes', {
+      toolbox,
+      requiredTool: 'tool_0',
+    });
+    const choices = app.bound.mock.calls.map(
+      (call) =>
+        (call as unknown[] as [unknown, { tool_choice?: unknown }?])[1]
+          ?.tool_choice,
+    );
+    expect(choices).toEqual(['tool_0', 'auto']);
   });
 
   it('are all offered when the picking fails', async () => {

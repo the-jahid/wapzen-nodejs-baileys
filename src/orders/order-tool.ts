@@ -4,8 +4,13 @@
 
 export const ORDER_FUNCTION = 'create_order';
 
+// It says a second call changes the order: orders.service replaces the chat's
+// open order (status new, placed in the last 30 minutes) under the same
+// number. Without that the agent told a customer adding fries "I can't change
+// order #1001" and offered a second order with its own delivery charge
+// (live test, 2026-11-28).
 export const ORDER_FUNCTION_DESCRIPTION =
-  'Places an order for the customer in this conversation. Call it only after the customer has confirmed the order summary.';
+  'Places an order for the customer in this conversation. Called again in the same conversation, it changes the order placed earlier instead, keeping its order number: give it the whole order as it should now be. Call it only after the customer has confirmed the order summary.';
 
 // Opens the line that records, in the saved conversation and the agent's
 // history, an order that was really placed. Without it the next reply took the

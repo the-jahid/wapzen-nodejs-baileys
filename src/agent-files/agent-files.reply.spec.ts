@@ -33,10 +33,28 @@ jest.mock('../whatsapp/reply-language', () => ({
     inLanguage: (text: string) => Promise.resolve({ text, rewritten: false }),
   }),
 }));
+// The fact check (reply-facts.ts), scripted: by default it finds nothing.
+const facts: {
+  fix?: (text: string) => string;
+  sources: { business: string; customerText: string }[];
+} = { sources: [] };
+jest.mock('../whatsapp/reply-facts', () => ({
+  createFactGuard:
+    () =>
+    (text: string, source: { business: string; customerText: string }) => {
+      facts.sources.push(source);
+      const fixed = facts.fix?.(text) ?? text;
+      return Promise.resolve({
+        text: fixed,
+        invented: fixed === text ? [] : ['an invented claim'],
+      });
+    },
+}));
 jest.mock('../whatsapp/reply-agent', () => ({
   CHAT_REMEMBER_MESSAGES: 40,
   CHAT_TRANSCRIPT_MESSAGES: 60,
   REPLY_RULES: 'Rules for every reply.',
+  SHORT_REPLY_STYLE: 'Reply short.',
   createConfirmationCheck: () => () =>
     Promise.resolve({ confirmed: false, missing: '' }),
   createReplyAgent: () => ({
@@ -94,6 +112,8 @@ function setup(files: Partial<AgentFilesService>) {
           userId: 'user-1',
           agentName: 'Sales',
           systemPrompt: 'You sell burgers.',
+          agentRules: '',
+          shortReplies: false,
           orderEnabled: false,
           orderInstructions: '',
           tools: [],
@@ -149,6 +169,29 @@ describe('an agent sending a file', () => {
     modelCalls.length = 0;
     script.fileIds = [];
     script.text = '';
+    facts.fix = undefined;
+    facts.sources.length = 0;
+  });
+
+  it('sends and saves the reply as the fact check left it', async () => {
+    const { send, answer } = setup({ listForReply: () => Promise.resolve([]) });
+    script.text = 'Yes, walk-ins are welcome! We sell burgers.';
+    facts.fix = () => "I don't have that information. We sell burgers.";
+    await answer();
+    expect(send).toHaveBeenCalledWith(
+      "I don't have that information. We sell burgers.",
+    );
+    expect(recordChatTurn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        assistantMessage: "I don't have that information. We sell burgers.",
+      }),
+    );
+    // Checked against what the agent was given, and the customer's message.
+    expect(facts.sources[0]).toMatchObject({
+      business: 'You sell burgers.',
+      customerText: 'send the menu',
+    });
   });
 
   it('delivers the file and the text; only the record says which file', async () => {
@@ -242,12 +285,38 @@ describe('an agent sending a file', () => {
     expect(modelCalls[0].prompt).not.toContain('send_file');
   });
 
-  it("ends every prompt with the rules that keep the agent to the owner's facts", async () => {
+  it("sends the owner's prompt alone, with no rules of ours added", async () => {
     const { answer } = setup({ listForReply: () => Promise.resolve([]) });
     script.text = 'Hello!';
     await answer();
+    expect(modelCalls[0].prompt).toBe('You sell burgers.');
+  });
+
+  it("adds the short-reply style last while the owner's switch is on", async () => {
+    const { prisma, answer } = setup({
+      listForReply: () => Promise.resolve([]),
+    });
+    const row = await prisma.chatAgent.findFirst();
+    prisma.chatAgent.findFirst = () =>
+      Promise.resolve({ ...row, agentRules: 'No discounts.', shortReplies: true });
+    script.text = 'Hello!';
+    await answer();
     expect(modelCalls[0].prompt).toBe(
-      'You sell burgers.\n\nRules for every reply.',
+      'You sell burgers.\n\nNo discounts.\n\nReply short.',
+    );
+  });
+
+  it("puts the owner's Agent Rules right after their prompt", async () => {
+    const { prisma, answer } = setup({
+      listForReply: () => Promise.resolve([]),
+    });
+    const row = await prisma.chatAgent.findFirst();
+    prisma.chatAgent.findFirst = () =>
+      Promise.resolve({ ...row, agentRules: '  Never offer discounts.  ' });
+    script.text = 'Hello!';
+    await answer();
+    expect(modelCalls[0].prompt).toBe(
+      'You sell burgers.\n\nNever offer discounts.',
     );
   });
 });

@@ -10,6 +10,7 @@ import { FollowUpsModule } from './follow-ups/follow-ups.module';
 import { FreeToolsModule } from './free-tools/free-tools.module';
 import { KnowledgeBasesModule } from './knowledge-bases/knowledge-bases.module';
 import { OrdersModule } from './orders/orders.module';
+import { OverviewModule } from './overview/overview.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { SiteVisitsModule } from './site-visits/site-visits.module';
 import { ToolsModule } from './tools/tools.module';
@@ -29,6 +30,7 @@ import { WhatsAppModule } from './whatsapp/whatsapp.module';
     KnowledgeBasesModule,
     ToolsModule,
     OrdersModule,
+    OverviewModule,
     AgentFilesModule,
     SiteVisitsModule,
     FreeToolsModule,
