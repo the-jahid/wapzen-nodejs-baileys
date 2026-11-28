@@ -93,7 +93,6 @@ import {
   createLanguageGuard,
   languageSample,
 } from './reply-language';
-import { createFactGuard, type FactSource } from './reply-facts';
 import { withRightTotals } from './reply-totals';
 import { createLeakGuard, type ReplySource } from './reply-leak';
 import { toWhatsAppFormat } from './whatsapp-format';
@@ -212,7 +211,6 @@ export class ChatResponderService {
   private confirmationCheck?: ReturnType<typeof createConfirmationCheck>;
   private languageGuard?: ReturnType<typeof createLanguageGuard>;
   private leakGuard?: ReturnType<typeof createLeakGuard>;
-  private factGuard?: ReturnType<typeof createFactGuard>;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -680,27 +678,12 @@ export class ChatResponderService {
             toolbox?.definitions().map((tool) => tool.function.name) ?? [],
         },
       );
-      // Facts nobody gave the agent come out next, checked against exactly
-      // what it was given (reply-facts.ts); before the language check, which
-      // would otherwise translate them.
-      const grounded = await this.withoutInventions(apiKey, agent, draft, {
-        business: prompt,
-        functions:
-          toolbox?.definitions().map(({ function: f }) => ({
-            name: f.name,
-            description: f.description,
-          })) ?? [],
-        notes: turnNotes,
-        results: toolbox?.toolResults ?? [],
-        chat: transcript.rows.map(({ role, text }) => ({ role, text })),
-        customerText: chat.text,
-      });
       const reply = toWhatsAppFormat(
         await this.inOwnerLanguage(
           apiKey,
           agent,
           // A priced list's total is added up in code (reply-totals.ts).
-          withRightTotals(grounded) ||
+          withRightTotals(draft) ||
             (orderNumber ? `Your order #${orderNumber} is placed.` : ''),
           checkedLanguage(language, writtenIn, sample),
         ),
@@ -1266,42 +1249,6 @@ export class ChatResponderService {
       );
       return reply;
     }
-  }
-
-  // The reply without facts nobody gave the agent (reply-facts.ts). On unless
-  // REPLY_FACT_CHECK is "off". A failed check sends the reply as it was; each
-  // reply changed goes in the activity log with what came out.
-  private async withoutInventions(
-    apiKey: string,
-    agent: ReplyingAgent,
-    reply: string,
-    source: FactSource,
-  ) {
-    if (!reply.trim()) return reply;
-    if (this.config.get<string>('REPLY_FACT_CHECK')?.trim() === 'off') {
-      return reply;
-    }
-    let checked;
-    try {
-      this.factGuard ??= createFactGuard(apiKey);
-      checked = await this.factGuard(reply, source);
-    } catch (err) {
-      checked = {
-        text: reply,
-        invented: 'unchecked' as const,
-        error: (err as Error).message,
-      };
-    }
-    if (checked.invented === 'unchecked') {
-      this.logger.warn(
-        `fact-checking chat agent ${agent.id}'s reply failed, sent as it was: ${checked.error}`,
-      );
-    } else if (checked.invented.length) {
-      activity(
-        `AI reply fact-checked, took out ${checked.invented.length} unsupported claim(s): ${agent.user.email} - ${agent.agentName} on ${agent.phoneNumber?.phoneNumber}: ${checked.invented.join(' | ').slice(0, 300)}`,
-      );
-    }
-    return checked.text;
   }
 
   // The reply, rewritten in the owner's language when it came out in another

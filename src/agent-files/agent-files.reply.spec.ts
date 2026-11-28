@@ -33,23 +33,6 @@ jest.mock('../whatsapp/reply-language', () => ({
     inLanguage: (text: string) => Promise.resolve({ text, rewritten: false }),
   }),
 }));
-// The fact check (reply-facts.ts), scripted: by default it finds nothing.
-const facts: {
-  fix?: (text: string) => string;
-  sources: { business: string; customerText: string }[];
-} = { sources: [] };
-jest.mock('../whatsapp/reply-facts', () => ({
-  createFactGuard:
-    () =>
-    (text: string, source: { business: string; customerText: string }) => {
-      facts.sources.push(source);
-      const fixed = facts.fix?.(text) ?? text;
-      return Promise.resolve({
-        text: fixed,
-        invented: fixed === text ? [] : ['an invented claim'],
-      });
-    },
-}));
 jest.mock('../whatsapp/reply-agent', () => ({
   CHAT_REMEMBER_MESSAGES: 40,
   CHAT_TRANSCRIPT_MESSAGES: 60,
@@ -169,29 +152,21 @@ describe('an agent sending a file', () => {
     modelCalls.length = 0;
     script.fileIds = [];
     script.text = '';
-    facts.fix = undefined;
-    facts.sources.length = 0;
   });
 
-  it('sends and saves the reply as the fact check left it', async () => {
+  it('sends and saves the reply as the agent wrote it', async () => {
     const { send, answer } = setup({ listForReply: () => Promise.resolve([]) });
     script.text = 'Yes, walk-ins are welcome! We sell burgers.';
-    facts.fix = () => "I don't have that information. We sell burgers.";
     await answer();
     expect(send).toHaveBeenCalledWith(
-      "I don't have that information. We sell burgers.",
+      'Yes, walk-ins are welcome! We sell burgers.',
     );
     expect(recordChatTurn).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        assistantMessage: "I don't have that information. We sell burgers.",
+        assistantMessage: 'Yes, walk-ins are welcome! We sell burgers.',
       }),
     );
-    // Checked against what the agent was given, and the customer's message.
-    expect(facts.sources[0]).toMatchObject({
-      business: 'You sell burgers.',
-      customerText: 'send the menu',
-    });
   });
 
   it('delivers the file and the text; only the record says which file', async () => {

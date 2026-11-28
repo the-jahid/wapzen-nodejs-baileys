@@ -138,9 +138,6 @@ export class ChatToolbox {
   // What went to the owner's numbers and which order was placed in this reply,
   // as the record keeps it.
   private readonly done: string[] = [];
-  // What each function returned in this reply, for the fact check
-  // (reply-facts.ts): a page read or an API's answer is a source too.
-  private readonly results: { name: string; result: string }[] = [];
 
   private constructor(
     private readonly label: string,
@@ -401,20 +398,6 @@ export class ChatToolbox {
   // It never throws: a failure is reported as text, so the agent can say it
   // couldn't do something instead of the reply dying silently.
   async run(name: string, args: Record<string, unknown>): Promise<string> {
-    const result = await this.runTool(name, args);
-    this.results.push({ name, result });
-    return result;
-  }
-
-  // What the functions returned in this reply, in the order they ran.
-  get toolResults() {
-    return [...this.results];
-  }
-
-  private async runTool(
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<string> {
     if (name === SEND_FILE_FUNCTION && this.files.length) {
       return this.sendFile(args ?? {});
     }
