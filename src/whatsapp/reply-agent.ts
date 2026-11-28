@@ -26,11 +26,10 @@ export type { ReplyContext } from './reply-tools';
 // that runs out has no text, so this is a safety limit, not a length limit:
 // chatReplyStyle keeps replies short.
 const REPLY_MAX_TOKENS = 6000;
-// Medium effort for the reply itself (2026-11-20): at low the model thought
-// too little to check what it was about to say against the owner's
-// instructions, and invented more. Thinking stays adaptive, so simple
-// messages still get little of it.
-const REPLY_EFFORT = 'medium';
+// Low effort for the reply itself (user's choice, 2026-11-29). It was medium
+// from 2026-11-20 because at low the model checked its reply against the
+// owner's instructions less and invented more. Thinking stays adaptive.
+const REPLY_EFFORT = 'low';
 // Low effort, the cheapest and fastest level, for the narrow jobs: copying
 // facts into a summary and the forced yes-or-no on an order.
 const LIGHT_EFFORT = 'low';
