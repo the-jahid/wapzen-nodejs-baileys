@@ -61,8 +61,8 @@ export class FreeToolsService {
   }
 
   async generate(visitor: string, input: FreeToolInput): Promise<Option[]> {
-    const apiKey = this.config.get<string>('ANTHROPIC_API_KEY');
-    if (!apiKey) throw new Error('ANTHROPIC_API_KEY is not set');
+    const apiKey = this.config.get<string>('OPENAI_API_KEY');
+    if (!apiKey) throw new Error('OPENAI_API_KEY is not set');
     this.take(visitor);
 
     const count = optionCount(input);

@@ -9,8 +9,8 @@ import { cleanText } from '../orders/orders.types';
 // model a chat agent may use. Temperature is still stored and returned for
 // the contract, but this model takes none, so it no longer changes a reply.
 export const DEFAULT_STATUS = 'inactive';
-export const DEFAULT_PROVIDER = 'anthropic';
-export const DEFAULT_MODEL = 'claude-haiku-5-5';
+export const DEFAULT_PROVIDER = 'openai';
+export const DEFAULT_MODEL = 'gpt-6-luna';
 // The one exception, set only by hand in the database: an agent whose
 // model_name starts with GEMINI_MODEL_PREFIX replies with that Gemini model
 // (model_provider stays as it is: its check constraint allows only openai and

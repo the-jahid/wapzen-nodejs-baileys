@@ -1,5 +1,5 @@
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { ChatAnthropic } from '@langchain/anthropic';
+import { ChatOpenAI } from '@langchain/openai';
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { BaseCheckpointSaver } from '@langchain/langgraph';
@@ -126,22 +126,25 @@ export const SHORT_REPLY_STYLE = [
   '- An order summary, new or changed, always lists every item with its price, then the total.',
 ].join('\n');
 
-// Every chat agent answers with Claude Haiku 5.5, unless its row names a Gemini
-// model (geminiModel below). Haiku refuses temperature, top_p and top_k, so agent.temperature
-// isn't sent. Thinking spends the same tokens as the answer, so the limits
-// above have to leave room for it or the model answers with no text.
+// Every chat agent answers with GPT-6 Luna (user's choice, 2026-11-29; Claude
+// Haiku 5.5 before), unless its row names a Gemini model (geminiModel below).
+// Tools with reasoning need the Responses API: chat completions refuses them.
+// agent.temperature isn't sent. Reasoning spends the same tokens as the
+// answer, so the limits above have to leave room for it or the model answers
+// with no text. OpenAI caches long prompt starts by itself.
 export function chatModel(
   apiKey: string,
   maxTokens: number,
   effort: 'low' | 'medium' | 'high' = LIGHT_EFFORT,
 ) {
-  return new ChatAnthropic({
+  return new ChatOpenAI({
     model: DEFAULT_MODEL,
     apiKey,
     maxTokens,
     maxRetries: 1,
-    clientOptions: { timeout: CALL_TIMEOUT_MS },
-    outputConfig: { effort },
+    timeout: CALL_TIMEOUT_MS,
+    useResponsesApi: true,
+    reasoning: { effort },
   });
 }
 

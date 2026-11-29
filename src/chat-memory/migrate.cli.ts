@@ -32,9 +32,9 @@ async function main() {
     },
   });
   const url = process.env.MEMORY_DATABASE_URL ?? process.env.DATABASE_URL;
-  const apiKey = process.env.ANTHROPIC_API_KEY;
+  const apiKey = process.env.OPENAI_API_KEY;
   if (!url) throw new Error('DATABASE_URL is not set');
-  if (!apiKey) throw new Error('ANTHROPIC_API_KEY is not set');
+  if (!apiKey) throw new Error('OPENAI_API_KEY is not set');
   const { hostname, pathname } = new URL(url);
   console.log(`database: ${hostname}${pathname}`);
   if (values.apply && values.host !== hostname) {
