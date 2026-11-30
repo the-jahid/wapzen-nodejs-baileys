@@ -45,10 +45,10 @@ export const GROUP_HOURLY_REPLY_LIMIT = 50;
 export const HOURLY_LIMITS_ON = true;
 const HOUR_MS = 60 * 60 * 1000;
 
-// A free account's AI replies in all, across its agents. When they're used up
+// A free account's AI replies in all, across its agents (200 since 2026-11-30, was 300). When they're used up
 // its agents go inactive and stay so, and the dashboard shows the paid-plan
 // card (free_trial_ended). An account on a paid plan isn't counted.
-export const FREE_TRIAL_REPLIES = 300;
+export const FREE_TRIAL_REPLIES = 200;
 
 type PlanUser = { noReplyLimitUntil: Date | null; trialEndedAt: Date | null };
 type TrialUser = PlanUser & { aiReplyCount: number };
