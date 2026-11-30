@@ -32,7 +32,8 @@ export const MAX_CHAT_AGENTS_PER_USER = 1;
 // stored status isn't touched, so nothing has to switch it back on, and the
 // owner's own pause isn't confused with it. While the limit is reached the
 // dashboard shows the agent as paused with a timer (hourly_limit_resets_at).
-// Every account has it, paid plans included (2026-11-27).
+// Every account has it, paid plans included (2026-11-27). An account's own
+// users.hourly_reply_limit, when set, replaces it for that account's agents.
 export const HOURLY_REPLY_LIMIT = 100;
 // Group replies count toward that limit too, and may use all of it. This one
 // has an hour of its own, so it can still run out after the overall hour has
@@ -51,7 +52,10 @@ const HOUR_MS = 60 * 60 * 1000;
 export const FREE_TRIAL_REPLIES = 200;
 
 type PlanUser = { noReplyLimitUntil: Date | null; trialEndedAt: Date | null };
-type TrialUser = PlanUser & { aiReplyCount: number };
+type TrialUser = PlanUser & {
+  aiReplyCount: number;
+  hourlyReplyLimit: number | null;
+};
 
 // A paid plan is users.no_reply_limit_until in the future, set by hand.
 export function onPaidPlan(user: Pick<PlanUser, 'noReplyLimitUntil'>) {
@@ -183,6 +187,7 @@ function planSelect() {
     noReplyLimitUntil: true,
     trialEndedAt: true,
     aiReplyCount: true,
+    hourlyReplyLimit: true,
   } as const;
 }
 
@@ -239,7 +244,7 @@ export function toResource(
       human_intervention_phone: row.humanInterventionPhone,
       human_intervention_pause_ai: row.humanInterventionPauseAi,
     },
-    ...hourlyLimit(row),
+    ...hourlyLimit(row, row.user.hourlyReplyLimit),
     ...trialState(row.user),
   };
 }
@@ -264,7 +269,7 @@ export function toLiveState(
   return {
     id: row.id,
     status: row.status,
-    ...hourlyLimit(row),
+    ...hourlyLimit(row, row.user.hourlyReplyLimit),
     ...trialState(row.user),
   };
 }
@@ -279,8 +284,10 @@ function trialState(user: TrialUser) {
 
 function hourlyLimit(
   row: Pick<ChatAgent, 'hourlyReplyCount' | 'hourlyWindowStartedAt'>,
+  accountLimit: number | null,
 ) {
-  if (!HOURLY_LIMITS_ON || row.hourlyReplyCount < HOURLY_REPLY_LIMIT) return {};
+  const limit = accountLimit ?? HOURLY_REPLY_LIMIT;
+  if (!HOURLY_LIMITS_ON || row.hourlyReplyCount < limit) return {};
   const resetsAt = (row.hourlyWindowStartedAt?.getTime() ?? 0) + HOUR_MS;
   if (resetsAt <= Date.now()) return {};
   return { hourly_limit_resets_at: new Date(resetsAt).toISOString() };

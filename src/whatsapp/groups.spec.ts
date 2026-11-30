@@ -583,6 +583,7 @@ describe('messages in a group', () => {
             noReplyLimitUntil: null,
             trialEndedAt: null,
             aiReplyCount: 0,
+            hourlyReplyLimit: null,
           },
         }).hourly_limit_resets_at,
       ).toBeUndefined();
@@ -633,6 +634,7 @@ describe('messages in a group', () => {
             noReplyLimitUntil: null,
             trialEndedAt: null,
             aiReplyCount: 0,
+            hourlyReplyLimit: null,
           },
         });
       expect((await resource()).hourly_limit_resets_at).toBeUndefined();
@@ -667,6 +669,7 @@ describe('messages in a group', () => {
             noReplyLimitUntil: null,
             trialEndedAt: null,
             aiReplyCount: 0,
+            hourlyReplyLimit: null,
           },
         }).hourly_limit_resets_at,
       ).toBeUndefined();

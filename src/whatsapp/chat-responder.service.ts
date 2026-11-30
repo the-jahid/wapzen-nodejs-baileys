@@ -820,7 +820,7 @@ export class ChatResponderService {
     if (!HOURLY_LIMITS_ON) return true;
     try {
       const [claimed] = await this.prisma.$queryRaw<
-        { count: number; group_count: number }[]
+        { count: number; group_count: number; limit: number }[]
       >`
         UPDATE chat_agents SET
           hourly_reply_count = CASE
@@ -840,20 +840,27 @@ export class ChatResponderService {
         WHERE id = ${agent.id}
           AND (hourly_window_started_at IS NULL
             OR hourly_window_started_at <= now() - interval '1 hour'
-            OR hourly_reply_count < ${HOURLY_REPLY_LIMIT})
+            OR hourly_reply_count < COALESCE(
+              (SELECT u.hourly_reply_limit FROM users u
+                WHERE u.id = chat_agents.user_id),
+              ${HOURLY_REPLY_LIMIT}))
           AND (NOT ${inGroup}::boolean
             OR group_hourly_window_started_at IS NULL
             OR group_hourly_window_started_at <= now() - interval '1 hour'
             OR group_hourly_reply_count < ${GROUP_HOURLY_REPLY_LIMIT})
         RETURNING hourly_reply_count AS count,
-          group_hourly_reply_count AS group_count`;
+          group_hourly_reply_count AS group_count,
+          COALESCE(
+            (SELECT u.hourly_reply_limit FROM users u
+              WHERE u.id = chat_agents.user_id),
+            ${HOURLY_REPLY_LIMIT}) AS "limit"`;
       if (!claimed) {
         this.logger.log(
           `chat agent ${agent.id} is at its hourly ${inGroup ? 'group ' : ''}reply limit`,
         );
         return false;
       }
-      if (claimed.count === HOURLY_REPLY_LIMIT) {
+      if (claimed.count === claimed.limit) {
         activity(
           `hourly reply limit reached: ${agent.user.email} - ${agent.agentName} on ${agent.phoneNumber?.phoneNumber}`,
         );
