@@ -36,6 +36,7 @@ import makeWASocket, {
   S_WHATSAPP_NET,
   toNumber,
   WAMessage,
+  WAMessageKey,
   WASocket,
   WAVersion,
 } from 'baileys';
@@ -144,6 +145,9 @@ const UNNAMED_SENDER = 'Someone';
 const UPLOAD_REUSE_MS = 6 * 60 * 60_000;
 // Uploads remembered at once. Each is a short message, not the file itself.
 const UPLOAD_CACHE_SIZE = 500;
+// The most photos sendAlbum puts in one WhatsApp album; a bigger set goes as
+// several.
+const ALBUM_MAX_PHOTOS = 30;
 // A reply takes seconds to write, and the connection the message came in on
 // can drop meanwhile (a reconnect wave, a keepalive miss). The reply then waits
 // this long for the number to come back and goes out on the new connection,
@@ -610,14 +614,18 @@ export class WhatsAppService
   // uses, and a number that isn't on WhatsApp would otherwise swallow the
   // message without a word. If that lookup itself fails, the plain JID is used.
   private async sendToNumber(sock: WASocket, phone: string, text: string) {
+    return this.sendFrom(sock, await this.numberJid(sock, phone), text);
+  }
+
+  // The WhatsApp address of a phone number (E.164), refusing one WhatsApp says
+  // has no account.
+  private async numberJid(sock: WASocket, phone: string) {
     const digits = phone.replace(/\D/g, '');
     const found = await sock.onWhatsApp(`+${digits}`).catch(() => undefined);
     if (found && !found.some((hit) => hit.exists)) {
       throw new Error(`+${digits} is not on WhatsApp`);
     }
-    const jid =
-      found?.find((hit) => hit.exists)?.jid ?? `${digits}@s.whatsapp.net`;
-    return this.sendFrom(sock, jid, text);
+    return found?.find((hit) => hit.exists)?.jid ?? `${digits}@s.whatsapp.net`;
   }
 
   private sendFrom(sock: WASocket, jid: string, text: string) {
@@ -678,11 +686,15 @@ export class WhatsAppService
   // next gets a message pointing at that upload, so the file is neither read from
   // its database nor uploaded again. Each person's message is still encrypted for
   // them; only the file, which has its own key, is shared, as a forward does.
+  //
+  // albumParentKey puts a photo into that album (sendAlbum). The kept copy never
+  // carries it, so a later single send isn't tied to an old album.
   private async sendFileFrom(
     id: string,
     sock: WASocket,
     jid: string,
     file: OutgoingFile,
+    albumParentKey?: WAMessageKey,
   ) {
     const trace = this.traces.get(sock);
     if (trace) trace.sentAt = Date.now();
@@ -694,6 +706,16 @@ export class WhatsAppService
       // Every message has a secret of its own, which Baileys makes for a new one.
       if (content.messageContextInfo?.messageSecret) {
         content.messageContextInfo.messageSecret = randomBytes(32);
+      }
+      if (albumParentKey) {
+        content.messageContextInfo = {
+          ...content.messageContextInfo,
+          messageAssociation: {
+            associationType:
+              proto.MessageAssociation.AssociationType.MEDIA_ALBUM,
+            parentMessageKey: albumParentKey,
+          },
+        };
       }
       const message = generateWAMessageFromContent(jid, content, {
         userJid: sock.user!.id,
@@ -715,7 +737,11 @@ export class WhatsAppService
     const sent = await sock.sendMessage(
       jid,
       sendsAsPhoto(file.mimeType)
-        ? { image: data, mimetype: file.mimeType }
+        ? {
+            image: data,
+            mimetype: file.mimeType,
+            ...(albumParentKey ? { albumParentKey } : {}),
+          }
         : {
             document: data,
             mimetype: file.mimeType,
@@ -723,12 +749,76 @@ export class WhatsAppService
           },
     );
     if (sent?.message) {
-      this.uploads.set(key, {
-        at: Date.now(),
-        message: proto.Message.encode(sent.message).finish(),
-      });
+      let kept = proto.Message.encode(sent.message).finish();
+      if (sent.message.messageContextInfo?.messageAssociation) {
+        const copy = proto.Message.decode(kept);
+        delete copy.messageContextInfo!.messageAssociation;
+        kept = proto.Message.encode(copy).finish();
+      }
+      this.uploads.set(key, { at: Date.now(), message: kept });
     }
     return sent;
+  }
+
+  // A set of images (Images & Files > Multiple) as one WhatsApp album, the grid
+  // with "+N" on its last tile: an album message saying how many photos follow,
+  // then each photo pointing at it. Only JPEG and PNG go as photos; a WebP of
+  // the set follows as a document. Each step is its own sendLive, so a
+  // reconnect midway resends that step only and the album isn't sent twice. An
+  // album that won't start still sends the photos, one by one; one photo that
+  // won't go doesn't hold back the rest, and the set only fails when none went.
+  private async sendAlbum(
+    id: string,
+    arrivedOn: WASocket,
+    jid: string,
+    files: OutgoingFile[],
+  ) {
+    const photos = files.filter((file) => sendsAsPhoto(file.mimeType));
+    const others = files.filter((file) => !sendsAsPhoto(file.mimeType));
+    // A set can hold 50; it goes as albums of at most ALBUM_MAX_PHOTOS, split
+    // evenly (50 as 25 + 25, 31 as 16 + 15) so no photo is left on its own.
+    const albums: OutgoingFile[][] = [];
+    const size = Math.ceil(
+      photos.length / Math.max(1, Math.ceil(photos.length / ALBUM_MAX_PHOTOS)),
+    );
+    for (let i = 0; i < photos.length; i += size) {
+      albums.push(photos.slice(i, i + size));
+    }
+    let sent = 0;
+    let lastError: unknown;
+    const sendOne = async (file: OutgoingFile, parentKey?: WAMessageKey) => {
+      try {
+        await this.sendLive(id, arrivedOn, (s) =>
+          this.sendFileFrom(id, s, jid, file, parentKey),
+        );
+        sent++;
+      } catch (err) {
+        lastError = err;
+        this.logger.warn(
+          `${id} could not send image ${file.id} of a set: ${(err as Error).message}`,
+        );
+      }
+    };
+    for (const album of albums) {
+      let parentKey: WAMessageKey | undefined;
+      if (album.length >= 2) {
+        try {
+          const parent = await this.sendLive(id, arrivedOn, (s) =>
+            s.sendMessage(jid, {
+              album: { expectedImageCount: album.length },
+            }),
+          );
+          parentKey = parent?.key;
+        } catch (err) {
+          this.logger.warn(
+            `${id} album could not start, sending the photos one by one: ${(err as Error).message}`,
+          );
+        }
+      }
+      for (const file of album) await sendOne(file, parentKey);
+    }
+    for (const file of others) await sendOne(file);
+    if (!sent) throw lastError;
   }
 
   // unlink for a request: a WhatsApp that can't be reached is a 502, and the
@@ -1244,8 +1334,15 @@ export class WhatsAppService
           this.sendLive(id, sock, (s) => this.sendFrom(s, jid, reply)),
         sendTo: (phone, text) =>
           this.sendLive(id, sock, (s) => this.sendToNumber(s, phone, text)),
+        sendPhotosTo: async (phone, files) => {
+          const to = await this.sendLive(id, sock, (s) =>
+            this.numberJid(s, phone),
+          );
+          return this.sendAlbum(id, sock, to, files);
+        },
         sendFile: (file) =>
           this.sendLive(id, sock, (s) => this.sendFileFrom(id, s, jid, file)),
+        sendAlbum: (files) => this.sendAlbum(id, sock, jid, files),
         setTyping: (typing) =>
           this.socketNow(id, sock).sendPresenceUpdate(
             typing ? 'composing' : 'paused',
@@ -1301,6 +1398,7 @@ export class WhatsAppService
           this.sendLive(id, sock, (s) => this.sendFrom(s, jid, reply)),
         sendFile: (file) =>
           this.sendLive(id, sock, (s) => this.sendFileFrom(id, s, jid, file)),
+        sendAlbum: (files) => this.sendAlbum(id, sock, jid, files),
         setTyping: (typing) =>
           this.socketNow(id, sock).sendPresenceUpdate(
             typing ? 'composing' : 'paused',

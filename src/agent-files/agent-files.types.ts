@@ -1,8 +1,17 @@
 // What an owner can upload for an agent to send: images and documents, no video.
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
-export const MAX_FILES_PER_AGENT = 20;
+// Every image of a set counts as a file. The bytes are capped too, so a
+// hundred large documents can't pile up in the database.
+export const MAX_FILES_PER_AGENT = 100;
+export const MAX_AGENT_BYTES = 200 * 1024 * 1024;
 export const MAX_DESCRIPTION_CHARS = 300;
+// Images & Files > Multiple: a set is 2 to 50 images under one note, sent
+// together. The whole upload is held in memory, so it is capped as a whole too;
+// the dashboard shrinks big photos before sending them.
+export const MIN_SET_IMAGES = 2;
+export const MAX_SET_IMAGES = 50;
+export const MAX_SET_BYTES = 60 * 1024 * 1024;
 const MAX_NAME_CHARS = 200;
 
 // The file without its bytes: what the dashboard lists and the agent reads.
@@ -12,6 +21,8 @@ export type AgentFile = {
   mime_type: string;
   size_bytes: number;
   description: string;
+  // Shared by the images of one set; null for a single file.
+  group_id: string | null;
   created_at: string;
 };
 
@@ -78,6 +89,12 @@ export function detectMimeType(fileName: string, data: Buffer) {
     : undefined;
   return data.length && type?.matches(data) ? type.mime : undefined;
 }
+
+// What a set may hold: images only.
+export const isSetImage = (mimeType: string) =>
+  mimeType === 'image/jpeg' ||
+  mimeType === 'image/png' ||
+  mimeType === 'image/webp';
 
 // WhatsApp shows JPEG and PNG as photos. Anything else, WebP included, goes as
 // a document, which every phone can open.

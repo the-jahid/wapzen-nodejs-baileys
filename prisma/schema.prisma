@@ -47,6 +47,7 @@ model User {
   knowledgeBases    KnowledgeBase[]
   tools             Tool[]
   orders            Order[]
+  orderPhotos       OrderPhoto[]
 
   // The Go voice server's tables (migration 20261121000000_voice_agents).
   // Voice shares nothing with chat but this user.
@@ -460,12 +461,37 @@ model Order {
   user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   agent        ChatAgent?        @relation(fields: [agentId], references: [id], onDelete: SetNull)
   conversation ChatConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  photos       OrderPhoto[]
 
   @@unique([userId, orderNumber])
   @@index([userId, createdAt(sort: Desc)])
   @@index([userId, status])
   @@index([conversationId, createdAt])
   @@map("orders")
+}
+
+// Photos a customer sent in a chat whose agent takes orders (Take Order with
+// photos), attached to that chat's order; orderId stays null until one takes
+// them. Keyed by the chat (number + peer), since a customer's first photo can
+// arrive before the conversation row exists.
+model OrderPhoto {
+  id            String   @id @default(dbgenerated("(gen_random_uuid())::text"))
+  userId        String   @map("user_id")
+  agentId       String?  @map("agent_id")
+  phoneNumberId String   @map("phone_number_id")
+  peerJid       String   @map("peer_jid")
+  orderId       String?  @map("order_id")
+  mimeType      String   @map("mime_type")
+  sizeBytes     Int      @map("size_bytes")
+  data          Bytes
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order Order? @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([userId, phoneNumberId, peerJid, createdAt], map: "order_photos_chat_idx")
+  @@index([orderId], map: "order_photos_order_idx")
+  @@map("order_photos")
 }
 
 // Website visitors for the public /status page: one row per visitor per
@@ -493,6 +519,9 @@ model AgentFile {
   sizeBytes   Int      @map("size_bytes")
   description String
   data        Bytes
+  // Shared by the images of one set (Images & Files > Multiple), sent together
+  // under one note. NULL for a single file.
+  groupId     String?  @map("group_id")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([chatAgentId, createdAt], map: "agent_files_agent_idx")

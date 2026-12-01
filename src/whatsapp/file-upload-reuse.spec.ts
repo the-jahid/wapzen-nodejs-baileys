@@ -11,7 +11,7 @@ jest.mock('baileys', () => ({
   __esModule: true,
   default: () => undefined,
   Browsers: { macOS: () => ['Mac OS', 'Chrome', '1'] },
-  DisconnectReason: {},
+  DisconnectReason: { connectionClosed: 428 },
   generateMessageIDV2: () => 'NEW-ID',
   generateWAMessageFromContent: (
     jid: string,
@@ -26,6 +26,7 @@ jest.mock('baileys', () => ({
       decode: (bytes: Uint8Array) =>
         JSON.parse(Buffer.from(bytes).toString()) as unknown,
     },
+    MessageAssociation: { AssociationType: { MEDIA_ALBUM: 1 } },
   },
 }));
 jest.mock('./auth-state', () => ({ usePrismaAuthState: jest.fn() }));
@@ -53,17 +54,36 @@ function setup() {
       jid: string,
       file: OutgoingFile,
     ): Promise<unknown>;
+    sendAlbum(
+      id: string,
+      sock: unknown,
+      jid: string,
+      files: OutgoingFile[],
+    ): Promise<unknown>;
   };
+  let albums = 0;
   const sock = {
     user: { id: '8801700000000:5@s.whatsapp.net' },
     // The real one uploads the file and returns the message it sent.
     sendMessage: jest.fn((_jid: string, content: Record<string, unknown>) =>
       Promise.resolve({
+        key: content.album ? { id: `ALBUM-${++albums}` } : { id: 'SENT' },
         message: {
           ...(content.image
             ? { imageMessage: UPLOADED }
             : { documentMessage: { ...UPLOADED, fileName: content.fileName } }),
-          messageContextInfo: { messageSecret: FIRST_SECRET },
+          messageContextInfo: {
+            messageSecret: FIRST_SECRET,
+            // As Baileys does for a photo of an album.
+            ...(content.albumParentKey
+              ? {
+                  messageAssociation: {
+                    associationType: 1,
+                    parentMessageKey: content.albumParentKey,
+                  },
+                }
+              : {}),
+          },
         },
       }),
     ),
@@ -80,8 +100,116 @@ function setup() {
   };
   const send = (to: string, file = pdf, number = 'number-1') =>
     service.sendFileFrom(number, sock, to, file);
-  return { sock, load, pdf, send };
+  const sendAlbum = (to: string, files: OutgoingFile[]) =>
+    service.sendAlbum('number-1', sock, to, files);
+  return { sock, load, pdf, send, sendAlbum };
 }
+
+describe('sending a set of images', () => {
+  const image = (id: string, mimeType = 'image/jpeg'): OutgoingFile => ({
+    id,
+    fileName: `${id}.jpg`,
+    mimeType,
+    load: () => Promise.resolve(BYTES),
+  });
+
+  it('sends the photos as one album, a WebP after it as a document', async () => {
+    const { sock, sendAlbum } = setup();
+    await sendAlbum('111@lid', [
+      image('a'),
+      image('w', 'image/webp'),
+      image('b', 'image/png'),
+    ]);
+    const calls = sock.sendMessage.mock.calls.map(([, content]) => content);
+    expect(calls[0]).toEqual({ album: { expectedImageCount: 2 } });
+    expect(calls[1]).toMatchObject({
+      image: BYTES,
+      albumParentKey: { id: 'ALBUM-1' },
+    });
+    expect(calls[2]).toMatchObject({
+      image: BYTES,
+      albumParentKey: { id: 'ALBUM-1' },
+    });
+    expect(calls[3]).toMatchObject({ document: BYTES, mimetype: 'image/webp' });
+    expect(calls[3]).not.toHaveProperty('albumParentKey');
+  });
+
+  it('points a reused upload at the new album, and a single send at none', async () => {
+    const { sock, sendAlbum, send } = setup();
+    const set = [image('a'), image('b')];
+    await sendAlbum('111@lid', set);
+    await sendAlbum('222@lid', set);
+    const relayed = sock.relayMessage.mock.calls.map(
+      ([, message]) =>
+        (message as { messageContextInfo?: { messageAssociation?: unknown } })
+          .messageContextInfo?.messageAssociation,
+    );
+    expect(relayed).toEqual([
+      { associationType: 1, parentMessageKey: { id: 'ALBUM-2' } },
+      { associationType: 1, parentMessageKey: { id: 'ALBUM-2' } },
+    ]);
+
+    await send('333@lid', set[0]);
+    const [, single] = sock.relayMessage.mock.calls[2];
+    expect(
+      (single as { messageContextInfo: { messageAssociation?: unknown } })
+        .messageContextInfo.messageAssociation,
+    ).toBeFalsy();
+  });
+
+  it('splits a big set into even albums of at most 30', async () => {
+    const { sock, sendAlbum } = setup();
+    const set = Array.from({ length: 50 }, (_, i) => image(`p${i}`));
+    await sendAlbum('111@lid', set);
+    const albums = sock.sendMessage.mock.calls
+      .map(([, content]) => content)
+      .filter((content) => content.album);
+    expect(albums).toEqual([
+      { album: { expectedImageCount: 25 } },
+      { album: { expectedImageCount: 25 } },
+    ]);
+    const photos = sock.sendMessage.mock.calls
+      .map(([, content]) => content)
+      .filter((content) => content.image) as {
+      albumParentKey?: { id: string };
+    }[];
+    expect(photos).toHaveLength(50);
+    expect(photos[24].albumParentKey).toEqual({ id: 'ALBUM-1' });
+    expect(photos[25].albumParentKey).toEqual({ id: 'ALBUM-2' });
+  });
+
+  it('still sends the photos when the album will not start', async () => {
+    const { sock, sendAlbum } = setup();
+    sock.sendMessage.mockRejectedValueOnce(new Error('refused'));
+    await sendAlbum('111@lid', [image('a'), image('b')]);
+    const photos = sock.sendMessage.mock.calls.slice(1).map(([, c]) => c);
+    expect(photos).toHaveLength(2);
+    for (const photo of photos)
+      expect(photo).not.toHaveProperty('albumParentKey');
+  });
+
+  it('fails only when no image of the set went', async () => {
+    const { sock, sendAlbum } = setup();
+    sock.sendMessage
+      .mockImplementationOnce(() =>
+        Promise.resolve({ key: { id: 'ALBUM-X' }, message: {} } as never),
+      )
+      .mockRejectedValueOnce(new Error('one failed'));
+    await expect(
+      sendAlbum('111@lid', [image('a'), image('b')]),
+    ).resolves.toBeUndefined();
+
+    sock.sendMessage
+      .mockImplementationOnce(() =>
+        Promise.resolve({ key: { id: 'ALBUM-Y' }, message: {} } as never),
+      )
+      .mockRejectedValueOnce(new Error('down'))
+      .mockRejectedValueOnce(new Error('down'));
+    await expect(
+      sendAlbum('222@lid', [image('c'), image('d')]),
+    ).rejects.toThrow('down');
+  });
+});
 
 describe('sending an agent file', () => {
   afterEach(() => jest.restoreAllMocks());

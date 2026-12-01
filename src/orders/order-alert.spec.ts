@@ -9,6 +9,7 @@ import {
   type IncomingChat,
 } from '../whatsapp/chat-responder.service';
 import type { AgentFilesService } from '../agent-files/agent-files.service';
+import type { OutgoingFile } from '../agent-files/agent-files.types';
 import { orderNotice } from './order-notice';
 import type { OrderResult, OrdersService } from './orders.service';
 import type { toResource } from './orders.types';
@@ -64,6 +65,7 @@ const ORDER: OrderResource = {
   agent_id: 'agent-1',
   agent_name: 'Dhaka Bites',
   conversation_id: 'thread',
+  photos: [],
   created_at: '2026-11-13T06:00:00.000Z',
   updated_at: '2026-11-13T06:00:00.000Z',
 };
@@ -127,10 +129,17 @@ describe('order_notify_phone on the API', () => {
 describe('alerting the owner', () => {
   const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-  function setup(notifyPhone: string, result: OrderResult) {
+  function setup(
+    notifyPhone: string,
+    result: OrderResult,
+    order: OrderResource = ORDER,
+  ) {
     const orders = {
       place: jest.fn(() => Promise.resolve(result)),
-      get: jest.fn(() => Promise.resolve(ORDER)),
+      get: jest.fn(() => Promise.resolve(order)),
+      photo: jest.fn(() =>
+        Promise.resolve({ mimeType: 'image/jpeg', data: Buffer.from('jpg') }),
+      ),
     };
     const responder = new ChatResponderService(
       {} as PrismaService,
@@ -140,6 +149,11 @@ describe('alerting the owner', () => {
       {} as AgentFilesService,
     );
     const sendTo = jest.fn(() => Promise.resolve());
+    const sendPhotosTo = jest.fn((phone: string, files: OutgoingFile[]) => {
+      void phone;
+      void files;
+      return Promise.resolve();
+    });
     const send = jest.fn(() => Promise.resolve());
     const chat: IncomingChat = {
       phoneNumberId: 'number-1',
@@ -148,6 +162,7 @@ describe('alerting the owner', () => {
       text: 'yes',
       send,
       sendTo,
+      sendPhotosTo,
       sendFile: () => Promise.resolve(),
       setTyping: () => Promise.resolve(),
     };
@@ -170,7 +185,7 @@ describe('alerting the owner', () => {
       await flush();
       return placed;
     };
-    return { orders, sendTo, send, place };
+    return { orders, sendTo, sendPhotosTo, send, place };
   }
 
   const PLACED: OrderResult = {
@@ -235,6 +250,52 @@ describe('alerting the owner', () => {
     expect(activity).toHaveBeenCalledWith(
       'order alert skipped (not a phone number): owner@example.com - #1003 by Dhaka Bites',
     );
+  });
+
+  it('sends the customer’s photos after the alert, and only new ones when the order changes', async () => {
+    const photo = (id: string) => ({
+      id,
+      mime_type: 'image/jpeg',
+      size_bytes: 3,
+      created_at: '2026-11-13T06:00:00.000Z',
+    });
+    const withPhotos = { ...ORDER, photos: [photo('ph-1'), photo('ph-2')] };
+    const { sendTo, sendPhotosTo, orders, place } = setup(
+      '+8801711111111',
+      PLACED,
+      withPhotos,
+    );
+    await place();
+    expect(sendTo).toHaveBeenCalledWith(
+      '+8801711111111',
+      expect.stringContaining('📷 2 photos from the customer below'),
+    );
+    expect(sendPhotosTo).toHaveBeenCalledTimes(1);
+    const [to, files] = sendPhotosTo.mock.calls[0];
+    expect(to).toBe('+8801711111111');
+    expect(files.map((file) => [file.id, file.fileName])).toEqual([
+      ['ph-1', 'order-1003-1.jpg'],
+      ['ph-2', 'order-1003-2.jpg'],
+    ]);
+    expect(String(await files[0].load())).toBe('jpg');
+    expect(orders.photo).toHaveBeenCalledWith('user-1', 'order-1', 'ph-1');
+
+    // The order changes and gains a photo: only that one goes.
+    orders.get.mockResolvedValueOnce({
+      ...withPhotos,
+      photos: [...withPhotos.photos, photo('ph-3')],
+    });
+    await place();
+    expect(sendPhotosTo).toHaveBeenCalledTimes(2);
+    expect(sendPhotosTo.mock.calls[1][1].map((file) => file.id)).toEqual([
+      'ph-3',
+    ]);
+  });
+
+  it('sends no photos for an order without any', async () => {
+    const { sendPhotosTo, place } = setup('+8801711111111', PLACED);
+    await place();
+    expect(sendPhotosTo).not.toHaveBeenCalled();
   });
 
   it('places the order even when the alert can’t be sent', async () => {

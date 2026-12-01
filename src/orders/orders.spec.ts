@@ -7,7 +7,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import type { AgentFilesService } from '../agent-files/agent-files.service';
 import type { WhatsAppService } from '../whatsapp/whatsapp.service';
 import { ChatAgentsService } from '../chat-agents/chat-agents.service';
-import { PrismaClient } from '../generated/prisma/client';
+import { Prisma, PrismaClient } from '../generated/prisma/client';
 import { ToolsController } from '../tools/tools.controller';
 import { ChatToolbox } from '../tools/chat-toolbox';
 import { ToolsService } from '../tools/tools.service';
@@ -489,6 +489,140 @@ describe('duplicate prevention', () => {
     await orders.update(a.user.id, first.order_id, { status: 'cancelled' });
     const again = await orders.place(context, argsFor());
     expect(again).toMatchObject({ order_number: 1002 });
+  });
+});
+
+describe('order photos', () => {
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const photoFor = (context: OrderContext) => ({
+    userId: context.userId,
+    agentId: context.agentId,
+    phoneNumberId: context.phoneNumberId,
+    peerJid: context.peerJid,
+    mimeType: 'image/jpeg',
+    data: JPEG,
+  });
+
+  it('puts the photos a chat sent before ordering on its order, and serves them', async () => {
+    const a = await newAccount('photos');
+    const context = contextFor(a.user.id, a.agent.id, a.phone.id);
+    await orders.keepPhoto(photoFor(context));
+    await orders.keepPhoto(photoFor(context));
+    // Another chat's photo stays out of it.
+    await orders.keepPhoto(
+      photoFor(contextFor(a.user.id, a.agent.id, a.phone.id)),
+    );
+    const placed = await orders.place(context, argsFor());
+    if (!placed.success) throw new Error(placed.error);
+
+    const order = await orders.get(a.user.id, placed.order_id);
+    expect(order.photos).toHaveLength(2);
+    expect(order.photos[0]).toMatchObject({
+      mime_type: 'image/jpeg',
+      size_bytes: JPEG.length,
+    });
+    const photo = await orders.photo(
+      a.user.id,
+      placed.order_id,
+      order.photos[0].id,
+    );
+    expect(Buffer.compare(photo.data, JPEG)).toBe(0);
+    const listed = await orders.list(a.user.id, {}, 1, 50);
+    expect(listed.orders[0].photos).toHaveLength(2);
+  });
+
+  it('adds a photo sent while the order is open, but not to a handled one', async () => {
+    const a = await newAccount('later-photo');
+    const context = contextFor(a.user.id, a.agent.id, a.phone.id);
+    const placed = await orders.place(context, argsFor());
+    if (!placed.success) throw new Error(placed.error);
+    await orders.keepPhoto(photoFor(context));
+    expect((await orders.get(a.user.id, placed.order_id)).photos).toHaveLength(
+      1,
+    );
+
+    await orders.update(a.user.id, placed.order_id, { status: 'confirmed' });
+    await orders.keepPhoto(photoFor(context));
+    expect((await orders.get(a.user.id, placed.order_id)).photos).toHaveLength(
+      1,
+    );
+  });
+
+  it('leaves out old photos, other types, and anything past the cap', async () => {
+    const a = await newAccount('photo-limits');
+    const context = contextFor(a.user.id, a.agent.id, a.phone.id);
+    await orders.keepPhoto({ ...photoFor(context), mimeType: 'text/html' });
+    await orders.keepPhoto(photoFor(context));
+    await prisma.orderPhoto.updateMany({
+      where: { userId: a.user.id },
+      data: { createdAt: new Date(Date.now() - 25 * 60 * 60_000) },
+    });
+    for (let i = 0; i < 12; i++) await orders.keepPhoto(photoFor(context));
+    const placed = await orders.place(context, argsFor());
+    if (!placed.success) throw new Error(placed.error);
+    expect((await orders.get(a.user.id, placed.order_id)).photos).toHaveLength(
+      10,
+    );
+  });
+
+  // A fake database here: PGlite's one test connection closes after any
+  // error, which a real Postgres doesn't.
+  it('still lists orders on a database without the photos table', async () => {
+    const missing = new Prisma.PrismaClientKnownRequestError(
+      'The table `public.order_photos` does not exist in the current database.',
+      { code: 'P2021', clientVersion: 'test' },
+    );
+    const row = {
+      id: 'o1',
+      orderNumber: 1001,
+      customerName: 'A',
+      phone: '+8801700000000',
+      email: null,
+      description: 'x',
+      items: [],
+      deliveryAddress: null,
+      customFields: [],
+      status: 'new',
+      channel: 'chat',
+      internalNote: null,
+      agentId: null,
+      agent: null,
+      conversationId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const read = jest.fn(({ include }: { include: { photos?: unknown } }) =>
+      include.photos ? Promise.reject(missing) : Promise.resolve(row),
+    );
+    const fake = new OrdersService({
+      order: {
+        count: () => Promise.resolve(1),
+        findMany: (args: { include: { photos?: unknown } }) =>
+          read(args).then((r) => [r]),
+        findFirst: read,
+      },
+    } as unknown as PrismaService);
+
+    const listed = await fake.list('u', {}, 1, 50);
+    expect(listed.orders[0].photos).toEqual([]);
+    expect((await fake.get('u', 'o1')).photos).toEqual([]);
+
+    // Any other error still surfaces.
+    read.mockRejectedValueOnce(new Error('down'));
+    await expect(fake.get('u', 'o1')).rejects.toThrow('down');
+  });
+
+  it("keeps another account's photos out of reach", async () => {
+    const a = await newAccount('photo-owner');
+    const b = await newAccount('photo-other');
+    const context = contextFor(a.user.id, a.agent.id, a.phone.id);
+    await orders.keepPhoto(photoFor(context));
+    const placed = await orders.place(context, argsFor());
+    if (!placed.success) throw new Error(placed.error);
+    const [photo] = (await orders.get(a.user.id, placed.order_id)).photos;
+    await expect(
+      orders.photo(b.user.id, placed.order_id, photo.id),
+    ).rejects.toBeInstanceOf(HttpException);
   });
 });
 

@@ -85,7 +85,16 @@ export type OrderListQuery = {
 
 export type OrderUpdate = { status?: string; internalNote?: string | null };
 
-type OrderRow = Order & { agent: { agentName: string } | null };
+type OrderRow = Order & {
+  agent: { agentName: string } | null;
+  // Read without their bytes; a row read without them has none.
+  photos?: {
+    id: string;
+    mimeType: string;
+    sizeBytes: number;
+    createdAt: Date;
+  }[];
+};
 
 export function toResource(row: OrderRow) {
   return {
@@ -104,6 +113,14 @@ export function toResource(row: OrderRow) {
     agent_id: row.agentId,
     agent_name: row.agent?.agentName ?? null,
     conversation_id: row.conversationId,
+    // The photos the customer sent with the order; the bytes are at
+    // /v1/orders/{order_id}/photos/{id}.
+    photos: (row.photos ?? []).map((photo) => ({
+      id: photo.id,
+      mime_type: photo.mimeType,
+      size_bytes: photo.sizeBytes,
+      created_at: photo.createdAt.toISOString(),
+    })),
     created_at: row.createdAt.toISOString(),
     updated_at: row.updatedAt.toISOString(),
   };

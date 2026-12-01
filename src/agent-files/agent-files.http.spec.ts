@@ -220,6 +220,62 @@ describe('the files routes', () => {
     await http().delete(`${url}/${id}`).expect(404);
   });
 
+  it('hands the owner the file itself, with its stored type', async () => {
+    const res = await upload('menu.png', PNG).expect(201);
+    const { id } = (res.body as { data: { id: string } }).data;
+    const got = await http().get(`${url}/${id}/content`).expect(200);
+    expect(got.headers['content-type']).toBe('image/png');
+    expect(got.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.compare(got.body as Buffer, PNG)).toBe(0);
+    await http().get(`${url}/no-such-file/content`).expect(404);
+    await http()
+      .get(`/v1/dashboard/chat-agents/agent-theirs/files/${id}/content`)
+      .expect(404);
+  });
+
+  it('stores a set of images under one note, edits and deletes it whole', async () => {
+    const res = await http()
+      .post(`${url}/sets`)
+      .field('description', NOTE)
+      .attach('files', PNG, 'a.png')
+      .attach('files', PNG, 'b.png')
+      .expect(201);
+    const added = (res.body as { data: { id: string; group_id: string }[] })
+      .data;
+    expect(added).toHaveLength(2);
+    expect(added[0].group_id).toBeTruthy();
+    expect(added[1].group_id).toBe(added[0].group_id);
+
+    await http()
+      .patch(`${url}/${added[1].id}`)
+      .send({ description: 'When someone asks for photos' })
+      .expect(200);
+    const listed = (await files.list(MINE)).map((file) => file.description);
+    expect(listed).toEqual([
+      'When someone asks for photos',
+      'When someone asks for photos',
+    ]);
+
+    await http().delete(`${url}/sets/${added[0].group_id}`).expect(200);
+    expect(await files.list(MINE)).toHaveLength(0);
+    await http().delete(`${url}/sets/${added[0].group_id}`).expect(404);
+  });
+
+  it('refuses a set of one image, or one with a document in it', async () => {
+    await http()
+      .post(`${url}/sets`)
+      .field('description', NOTE)
+      .attach('files', PNG, 'a.png')
+      .expect(400);
+    await http()
+      .post(`${url}/sets`)
+      .field('description', NOTE)
+      .attach('files', PNG, 'a.png')
+      .attach('files', PDF, 'b.pdf')
+      .expect(400);
+    expect(await files.list(MINE)).toHaveLength(0);
+  });
+
   it('hides another account’s agent on every route', async () => {
     const other = '/v1/dashboard/chat-agents/agent-theirs/files';
     await http().get(other).expect(404);

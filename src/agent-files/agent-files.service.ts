@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'node:crypto';
 import { Client, Pool } from 'pg';
 import type { AgentFile } from './agent-files.types';
 
@@ -22,6 +23,7 @@ const CREATE_TABLE = `
     size_bytes integer NOT NULL,
     description text NOT NULL,
     data bytea NOT NULL,
+    group_id text,
     created_at timestamptz NOT NULL DEFAULT now()
   );
   CREATE INDEX IF NOT EXISTS agent_files_agent_idx
@@ -30,7 +32,12 @@ const CREATE_TABLE = `
   ALTER TABLE agent_files ENABLE ROW LEVEL SECURITY;
 `;
 
-const LIST_COLUMNS = `id, file_name, mime_type, size_bytes, description,
+// Added after the table: a database the migration hasn't reached yet gets it
+// on first use, and only when it is missing, for the reason in createTable.
+const ADD_GROUP_COLUMN =
+  'ALTER TABLE agent_files ADD COLUMN IF NOT EXISTS group_id text';
+
+const LIST_COLUMNS = `id, file_name, mime_type, size_bytes, description, group_id,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at`;
 
 // Supabase's pooler has its own certificate authority, which Node doesn't know,
@@ -108,7 +115,16 @@ export class AgentFilesService implements OnModuleDestroy {
       const { rows } = await client.query<{ found: boolean }>(
         "SELECT to_regclass('agent_files') IS NOT NULL AS found",
       );
-      if (!rows[0].found) await client.query(CREATE_TABLE);
+      if (!rows[0].found) {
+        await client.query(CREATE_TABLE);
+        return;
+      }
+      const column = await client.query(
+        `SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'agent_files' AND column_name = 'group_id'
+            AND table_schema = current_schema()`,
+      );
+      if (!column.rowCount) await client.query(ADD_GROUP_COLUMN);
     } finally {
       await client.end().catch(() => undefined);
     }
@@ -132,6 +148,16 @@ export class AgentFilesService implements OnModuleDestroy {
     const files = await this.list(agentId);
     this.listed.set(agentId, { files, at: Date.now() });
     return files;
+  }
+
+  // How many files the agent holds and how many bytes they take.
+  async usage(agentId: string) {
+    const db = await this.db();
+    const { rows } = await db.query<{ count: string; bytes: string }>(
+      'SELECT count(*) AS count, coalesce(sum(size_bytes), 0) AS bytes FROM agent_files WHERE chat_agent_id = $1',
+      [agentId],
+    );
+    return { count: Number(rows[0].count), bytes: Number(rows[0].bytes) };
   }
 
   async count(agentId: string) {
@@ -171,7 +197,52 @@ export class AgentFilesService implements OnModuleDestroy {
     return rows[0];
   }
 
-  // The file with its new note, or undefined when it isn't this agent's.
+  // Several images under one note, all or none: a set the agent sends
+  // together. They share a new group_id.
+  async addSet(set: {
+    userId: string;
+    agentId: string;
+    description: string;
+    images: { fileName: string; mimeType: string; data: Buffer }[];
+  }): Promise<AgentFile[]> {
+    const db = await this.db();
+    const groupId = randomUUID();
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const added: AgentFile[] = [];
+      for (const image of set.images) {
+        const { rows } = await client.query<AgentFile>(
+          `INSERT INTO agent_files
+             (user_id, chat_agent_id, file_name, mime_type, size_bytes, description, data, group_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING ${LIST_COLUMNS}`,
+          [
+            set.userId,
+            set.agentId,
+            image.fileName,
+            image.mimeType,
+            image.data.length,
+            set.description,
+            image.data,
+            groupId,
+          ],
+        );
+        added.push(rows[0]);
+      }
+      await client.query('COMMIT');
+      return added;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+      this.listed.delete(set.agentId);
+    }
+  }
+
+  // The file with its new note, or undefined when it isn't this agent's. A
+  // set has one note, so every image of the file's set gets it.
   async updateDescription(
     agentId: string,
     id: string,
@@ -180,12 +251,26 @@ export class AgentFilesService implements OnModuleDestroy {
     const db = await this.db();
     const { rows } = await db.query<AgentFile>(
       `UPDATE agent_files SET description = $1
-        WHERE id = $2 AND chat_agent_id = $3
+        WHERE chat_agent_id = $3
+          AND (id = $2 OR group_id = (
+            SELECT group_id FROM agent_files
+             WHERE id = $2 AND chat_agent_id = $3))
         RETURNING ${LIST_COLUMNS}`,
       [description, id, agentId],
     );
     this.listed.delete(agentId);
-    return rows[0];
+    return rows.find((row) => row.id === id);
+  }
+
+  // How many images of the set were there to remove.
+  async removeSet(agentId: string, groupId: string) {
+    const db = await this.db();
+    const { rowCount } = await db.query(
+      'DELETE FROM agent_files WHERE group_id = $1 AND chat_agent_id = $2',
+      [groupId, agentId],
+    );
+    this.listed.delete(agentId);
+    return rowCount ?? 0;
   }
 
   // Whether the file was there to remove.

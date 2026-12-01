@@ -8,8 +8,10 @@ import {
   Param,
   Patch,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { User } from '../generated/prisma/client';
 import { ClerkAuthGuard, CurrentUser } from '../auth/auth.guard';
@@ -94,6 +96,23 @@ export class OrdersController {
       message: 'Orders version retrieved successfully',
       data: { version, new_orders: newOrders },
     };
+  }
+
+  // A photo the customer sent with the order. Only images are ever kept, and
+  // nosniff keeps the browser to the stored type.
+  @Get(':order_id/photos/:photo_id')
+  async photo(
+    @CurrentUser() user: User,
+    @Param('order_id') id: string,
+    @Param('photo_id') photoId: string,
+    @Res() res: Response,
+  ) {
+    const photo = await this.orders.photo(user.id, id.trim(), photoId.trim());
+    res.setHeader('Content-Type', photo.mimeType);
+    res.setHeader('Content-Length', String(photo.data.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.end(photo.data);
   }
 
   @Get(':order_id')

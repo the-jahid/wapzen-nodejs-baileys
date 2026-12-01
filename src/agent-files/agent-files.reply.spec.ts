@@ -82,11 +82,18 @@ const MENU = {
   mime_type: 'application/pdf',
   size_bytes: 9,
   description: 'When someone asks for the menu',
+  group_id: null as string | null,
   created_at: '2026-11-06T00:00:00Z',
 };
 const BYTES = Buffer.from('%PDF-1.7');
 
-function setup(files: Partial<AgentFilesService>) {
+function setup(
+  files: Partial<AgentFilesService>,
+  extra: {
+    agent?: Record<string, unknown>;
+    orders?: Partial<OrdersService>;
+  } = {},
+) {
   const prisma = {
     chatAgent: {
       findFirst: () =>
@@ -103,6 +110,7 @@ function setup(files: Partial<AgentFilesService>) {
           knowledgeBases: [],
           phoneNumber: { phoneNumber: '+8801700000000' },
           user: { email: 'owner@example.com' },
+          ...extra.agent,
         }),
       updateMany: jest.fn(() => Promise.resolve({ count: 1 })),
     },
@@ -113,7 +121,7 @@ function setup(files: Partial<AgentFilesService>) {
     prisma as unknown as PrismaService,
     { get: () => 'key' } as unknown as ConfigService,
     { enabled: false } as unknown as IndexerService,
-    {} as OrdersService,
+    (extra.orders ?? {}) as OrdersService,
     files as AgentFilesService,
   );
   const send = jest.fn(() => Promise.resolve());
@@ -199,6 +207,179 @@ describe('an agent sending a file', () => {
     expect(modelCalls[0].prompt).toContain('- file_1 (menu.pdf): When someone');
   });
 
+  it('sends a set of images together under its one note', async () => {
+    const photo = (id: string, name: string) => ({
+      ...MENU,
+      id,
+      file_name: name,
+      mime_type: 'image/jpeg',
+      description: 'When someone asks for guitar photos',
+      group_id: 'set-1',
+    });
+    const files = {
+      listForReply: jest.fn(() =>
+        Promise.resolve([
+          MENU,
+          photo('row-2', 'blue.jpg'),
+          photo('row-3', 'red.jpg'),
+        ]),
+      ),
+      content: jest.fn(() =>
+        Promise.resolve({ fileName: 'x', mimeType: 'image/jpeg', data: BYTES }),
+      ),
+    };
+    const { sendFile, answer } = setup(files);
+    script.fileIds = ['file_2'];
+    script.text = 'Here are the guitars';
+    await answer();
+
+    expect(
+      (sendFile.mock.calls as unknown as [OutgoingFile][]).map(
+        ([file]) => file.id,
+      ),
+    ).toEqual(['row-2', 'row-3']);
+    expect(modelCalls[0].prompt).toContain(
+      '- file_2 (2 photos: blue.jpg, red.jpg): When someone asks for guitar photos',
+    );
+    expect(modelCalls[0].prompt).not.toContain('file_3');
+    expect(recordChatTurn).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        assistantMessage:
+          '📎 2 photos: blue.jpg, red.jpg\nHere are the guitars',
+      }),
+    );
+  });
+
+  it('keeps a photo for orders even when the agent does not read photos', async () => {
+    const keepPhoto = jest.fn(() => Promise.resolve(undefined));
+    const photo = Buffer.from([0xff, 0xd8, 0xff, 1]);
+    const orderTool = { tool: { type: 'order' } };
+    const { answer, chat, send } = setup(withMenu(), {
+      agent: { orderEnabled: true, tools: [orderTool], imagesEnabled: false },
+      orders: { keepPhoto },
+    });
+    await answer({
+      ...chat,
+      text: '',
+      media: {
+        kind: 'image',
+        mimetype: 'image/jpeg',
+        bytes: photo.length,
+        seconds: 0,
+        download: () => Promise.resolve(photo),
+      },
+    });
+    expect(keepPhoto).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        agentId: 'agent-1',
+        phoneNumberId: 'number-1',
+        peerJid: '111@lid',
+        mimeType: 'image/jpeg',
+        data: photo,
+      }),
+    );
+    // A bare photo the agent can't read still goes unanswered, as before.
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('sends a photo for an open order on to the order-alert number', async () => {
+    const photo = Buffer.from([0xff, 0xd8, 0xff, 1]);
+    const keepPhoto = jest.fn(() =>
+      Promise.resolve({
+        id: 'ph-9',
+        mimeType: 'image/jpeg',
+        orderId: 'order-1',
+        orderNumber: 1001,
+      }),
+    );
+    const { answer, chat } = setup(withMenu(), {
+      agent: {
+        orderEnabled: true,
+        tools: [{ tool: { type: 'order' } }],
+        imagesEnabled: false,
+        orderNotifyPhone: '+8801711111111',
+      },
+      orders: { keepPhoto },
+    });
+    const sendTo = jest.fn(() => Promise.resolve());
+    const sendPhotosTo = jest.fn((phone: string, files: OutgoingFile[]) => {
+      void phone;
+      void files;
+      return Promise.resolve();
+    });
+    await answer({
+      ...chat,
+      text: '',
+      sendTo,
+      sendPhotosTo,
+      media: {
+        kind: 'image',
+        mimetype: 'image/jpeg',
+        bytes: photo.length,
+        seconds: 0,
+        download: () => Promise.resolve(photo),
+      },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sendTo).toHaveBeenCalledWith(
+      '+8801711111111',
+      '📷 *New photo for order #1001*',
+    );
+    expect(sendPhotosTo.mock.calls[0][1].map((f) => f.fileName)).toEqual([
+      'order-1001-1.jpg',
+    ]);
+  });
+
+  it('keeps no photo where the agent takes no orders', async () => {
+    const keepPhoto = jest.fn(() => Promise.resolve(undefined));
+    const { answer, chat } = setup(withMenu(), {
+      agent: { imagesEnabled: false },
+      orders: { keepPhoto },
+    });
+    await answer({
+      ...chat,
+      text: '',
+      media: {
+        kind: 'image',
+        mimetype: 'image/jpeg',
+        bytes: 4,
+        seconds: 0,
+        download: () => Promise.resolve(Buffer.from([1, 2, 3, 4])),
+      },
+    });
+    expect(keepPhoto).not.toHaveBeenCalled();
+  });
+
+  it('sends a set as one album where the chat can', async () => {
+    const photo = (id: string) => ({
+      ...MENU,
+      id,
+      file_name: `${id}.jpg`,
+      mime_type: 'image/jpeg',
+      group_id: 'set-1',
+    });
+    const { sendFile, answer, chat } = setup({
+      listForReply: jest.fn(() =>
+        Promise.resolve([photo('row-2'), photo('row-3')]),
+      ),
+      content: jest.fn(),
+    });
+    const sendAlbum = jest.fn((files: OutgoingFile[]) => {
+      void files;
+      return Promise.resolve();
+    });
+    script.fileIds = ['file_1'];
+    script.text = 'Here they are';
+    await answer({ ...chat, sendAlbum });
+    expect(sendFile).not.toHaveBeenCalled();
+    expect(sendAlbum.mock.calls[0][0].map((file) => file.id)).toEqual([
+      'row-2',
+      'row-3',
+    ]);
+  });
+
   it('remembers on the next reply that the file went out', async () => {
     const { answer, chat } = setup(withMenu());
     script.fileIds = ['file_1'];
@@ -273,7 +454,11 @@ describe('an agent sending a file', () => {
     });
     const row = await prisma.chatAgent.findFirst();
     prisma.chatAgent.findFirst = () =>
-      Promise.resolve({ ...row, agentRules: 'No discounts.', shortReplies: true });
+      Promise.resolve({
+        ...row,
+        agentRules: 'No discounts.',
+        shortReplies: true,
+      });
     script.text = 'Hello!';
     await answer();
     expect(modelCalls[0].prompt).toBe(

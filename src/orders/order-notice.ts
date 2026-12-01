@@ -39,6 +39,12 @@ export function orderNotice(
     items.length ? ['*Items*', ...items] : [],
     [line('Order', order.description)],
     order.custom_fields.map((field) => line(field.label, field.value)),
+    // The photos follow as their own messages (alertOrderPhotos).
+    order.photos?.length
+      ? [
+          `📷 ${order.photos.length} photo${order.photos.length === 1 ? '' : 's'} from the customer below`,
+        ]
+      : [],
   ];
   const text = blocks
     .map((block) => block.filter(Boolean).join('\n'))

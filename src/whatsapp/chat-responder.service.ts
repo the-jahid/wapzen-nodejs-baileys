@@ -5,7 +5,10 @@ import { ConfigService } from '@nestjs/config';
 import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { activity } from '../activity/activity';
 import { AgentFilesService } from '../agent-files/agent-files.service';
-import type { OutgoingFile } from '../agent-files/agent-files.types';
+import type {
+  AgentFile as AgentFileRow,
+  OutgoingFile,
+} from '../agent-files/agent-files.types';
 import {
   FREE_TRIAL_REPLIES,
   GEMINI_MODEL_PREFIX,
@@ -153,7 +156,14 @@ export type IncomingChat = {
   // Sends a text from the same number to someone else, by phone number (E.164),
   // such as the owner's order alerts. Absent in groups, which take no orders.
   sendTo?: (phone: string, text: string) => Promise<unknown>;
+  // Sends photos to someone else by phone number, as one album when there are
+  // several: the order photos for the owner's order-alert number. Absent in
+  // groups, like sendTo.
+  sendPhotosTo?: (phone: string, files: OutgoingFile[]) => Promise<unknown>;
   sendFile: (file: OutgoingFile) => Promise<unknown>;
+  // Sends a set of images together as one WhatsApp album; absent where it
+  // can't, and then they go one by one.
+  sendAlbum?: (files: OutgoingFile[]) => Promise<unknown>;
   setTyping: (typing: boolean) => Promise<unknown>;
   // When it reached this server (set by respond), for the loop guard's speed
   // rule: how fast it came after the agent's reply.
@@ -193,6 +203,9 @@ export class ChatResponderService {
   private readonly ownerSendLog = new HumanAlertLog();
   // Chats whose order the owner's number was alerted to lately.
   private readonly orderAlerts = new HumanAlertLog();
+  // Order photos already sent to an order-alert number, so a changed order
+  // sends only the new ones. Kept in memory, oldest dropped first.
+  private readonly alertedPhotos = new Set<string>();
   private ownerSendLookup?: ReturnType<typeof createOwnerSendLookup>;
   // The agent with its memory, and the one that answers without any. The first
   // is made again if the store changes: it is ready a moment after the start.
@@ -453,12 +466,38 @@ export class ChatResponderService {
       }
     }
 
-    if (!agent.imagesEnabled || media.bytes > MAX_IMAGE_BYTES) return plain;
+    // A one-to-one chat whose agent takes orders keeps the photo for the
+    // order, whether or not the agent reads photos (Take Order with photos).
+    const forOrders =
+      !isGroupJid(chat.peerJid) &&
+      agent.orderEnabled &&
+      agent.tools.some((t) => t.tool.type === 'order');
+    if (!agent.imagesEnabled && !forOrders) return plain;
+    if (media.bytes > MAX_IMAGE_BYTES) return plain;
     try {
-      const image = imageDataUrl(
-        await smallerPhoto(await media.download(), media.mimetype),
-        media.mimetype,
-      );
+      const photo = await smallerPhoto(await media.download(), media.mimetype);
+      if (forOrders) {
+        const kept = await this.orders.keepPhoto({
+          userId: agent.userId,
+          agentId: agent.id,
+          phoneNumberId: chat.phoneNumberId,
+          peerJid: chat.peerJid,
+          mimeType: media.mimetype,
+          data: photo,
+        });
+        // A photo for an order already placed (a payment screenshot, say)
+        // goes on to the order-alert number too.
+        if (kept?.orderId && kept.orderNumber) {
+          this.alertOrderPhotos(agent, chat, {
+            orderId: kept.orderId,
+            orderNumber: kept.orderNumber,
+            photos: [{ id: kept.id, mime_type: kept.mimeType }],
+            heading: `📷 *New photo for order #${kept.orderNumber}*`,
+          });
+        }
+      }
+      if (!agent.imagesEnabled) return plain;
+      const image = imageDataUrl(photo, media.mimetype);
       if (!image) return plain;
       return {
         ...chat,
@@ -1026,9 +1065,58 @@ export class ChatResponderService {
         }),
       );
       activity(`order alert sent: ${label}`);
+      // The customer's photos follow the alert: only the ones this number
+      // hasn't had, so a changed order doesn't send them again.
+      this.alertOrderPhotos(agent, chat, {
+        orderId: order.id,
+        orderNumber: order.order_number,
+        photos: order.photos,
+      });
     })().catch((err: Error) => {
       this.orderAlerts.release(key);
       activity(`order alert failed: ${label}: ${err.message}`);
+    });
+  }
+
+  // Sends an order's photos to the owner's order-alert number, after a heading
+  // when one is given. Like the alert itself it runs beside the reply and a
+  // failure is only logged; a photo that didn't go is tried again with the
+  // order's next change.
+  private alertOrderPhotos(
+    agent: ReplyingAgent,
+    chat: IncomingChat,
+    order: {
+      orderId: string;
+      orderNumber: number;
+      photos: { id: string; mime_type: string }[];
+      heading?: string;
+    },
+  ) {
+    const { sendTo, sendPhotosTo } = chat;
+    if (!sendTo || !sendPhotosTo || !agent.orderNotifyPhone.trim()) return;
+    const to = toE164(agent.orderNotifyPhone, agent.phoneNumber?.phoneNumber);
+    const fresh = order.photos.filter((p) => !this.alertedPhotos.has(p.id));
+    if (!to || !fresh.length) return;
+    for (const photo of fresh) this.alertedPhotos.add(photo.id);
+    for (const oldest of this.alertedPhotos) {
+      if (this.alertedPhotos.size <= MAX_ALERTED_PHOTOS) break;
+      this.alertedPhotos.delete(oldest);
+    }
+    const label = `${agent.user.email} - #${order.orderNumber} by ${agent.agentName}`;
+    const files: OutgoingFile[] = fresh.map((photo, i) => ({
+      id: photo.id,
+      fileName: `order-${order.orderNumber}-${i + 1}.${photoExtension(photo.mime_type)}`,
+      mimeType: photo.mime_type,
+      load: async () =>
+        (await this.orders.photo(agent.userId, order.orderId, photo.id)).data,
+    }));
+    void (async () => {
+      if (order.heading) await sendTo(to, order.heading);
+      await sendPhotosTo(to, files);
+      activity(`order photos sent (${files.length}): ${label}`);
+    })().catch((err: Error) => {
+      for (const photo of fresh) this.alertedPhotos.delete(photo.id);
+      activity(`order photos failed: ${label}: ${err.message}`);
     });
   }
 
@@ -1255,19 +1343,56 @@ export class ChatResponderService {
     if (agent.filesEnabled === false) return [];
     try {
       const files = await this.files.listForReply(agent.id);
-      return files.map((file, i) => ({
+      const outgoing = (file: AgentFileRow): OutgoingFile => ({
+        id: file.id,
+        fileName: file.file_name,
+        mimeType: file.mime_type,
+        load: async () => (await this.files.content(agent.id, file.id)).data,
+      });
+      const sendOne = (file: AgentFileRow) => chat.sendFile(outgoing(file));
+      // The images of a set (Images & Files > Multiple) are one entry under
+      // their one note, and go out together, in the order they were uploaded.
+      const entries: AgentFileRow[][] = [];
+      const sets = new Map<string, AgentFileRow[]>();
+      for (const file of files) {
+        const set = file.group_id ? sets.get(file.group_id) : undefined;
+        if (set) {
+          set.push(file);
+          continue;
+        }
+        const entry = [file];
+        if (file.group_id) sets.set(file.group_id, entry);
+        entries.push(entry);
+      }
+      return entries.map((entry, i) => ({
         // Short keys, so the model has no long id to copy wrongly.
         key: `file_${i + 1}`,
-        name: file.file_name,
-        description: file.description,
-        send: () =>
-          chat.sendFile({
-            id: file.id,
-            fileName: file.file_name,
-            mimeType: file.mime_type,
-            load: async () =>
-              (await this.files.content(agent.id, file.id)).data,
-          }),
+        name:
+          entry.length === 1
+            ? entry[0].file_name
+            : `${entry.length} photos: ${entry.map((file) => file.file_name).join(', ')}`,
+        description: entry[0].description,
+        send: async () => {
+          if (entry.length === 1) return sendOne(entry[0]);
+          // As one WhatsApp album (the photo grid) where the chat can.
+          if (chat.sendAlbum) return chat.sendAlbum(entry.map(outgoing));
+          // One image that won't go doesn't hold back the rest; the set only
+          // counts as failed when none of it went.
+          let sent = 0;
+          let lastError: unknown;
+          for (const file of entry) {
+            try {
+              await sendOne(file);
+              sent++;
+            } catch (err) {
+              lastError = err;
+              this.logger.warn(
+                `chat agent ${agent.id} could not send image ${file.id} of a set: ${(err as Error).message}`,
+              );
+            }
+          }
+          if (!sent) throw lastError;
+        },
       }));
     } catch (err) {
       this.logger.error(
@@ -1566,4 +1691,15 @@ async function websiteFor(agent: ChatAgent): Promise<ChatWebsite | undefined> {
   ]);
   wait.abort();
   return { root, home };
+}
+
+// How many order photo ids alertOrderPhotos remembers as sent.
+const MAX_ALERTED_PHOTOS = 5000;
+
+// The file name ending for an order photo sent to the owner.
+function photoExtension(mimeType: string) {
+  if (mimeType === 'image/png') return 'png';
+  if (mimeType === 'image/webp') return 'webp';
+  if (mimeType === 'image/gif') return 'gif';
+  return 'jpg';
 }
