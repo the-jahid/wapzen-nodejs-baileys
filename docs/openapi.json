@@ -296,7 +296,7 @@
             "type": "object"
           },
           "behavior": {
-            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none).",
+            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none). ai_off_on_request (off by default): a customer who asks in the chat for the AI to stop gets it turned off for that conversation only, and the owner can type \"AI off\" / \"AI on\" to a customer from the number's own phone.",
             "properties": {
               "short_replies": {
                 "default": true,
@@ -304,6 +304,10 @@
               },
               "agent_rules": {
                 "type": "string"
+              },
+              "ai_off_on_request": {
+                "default": false,
+                "type": "boolean"
               }
             },
             "type": "object"
@@ -795,7 +799,7 @@
             "type": "object"
           },
           "behavior": {
-            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none).",
+            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none). ai_off_on_request (off by default): a customer who asks in the chat for the AI to stop gets it turned off for that conversation only, and the owner can type \"AI off\" / \"AI on\" to a customer from the number's own phone.",
             "properties": {
               "short_replies": {
                 "default": true,
@@ -803,6 +807,10 @@
               },
               "agent_rules": {
                 "type": "string"
+              },
+              "ai_off_on_request": {
+                "default": false,
+                "type": "boolean"
               }
             },
             "type": "object"
@@ -2621,7 +2629,7 @@
             "type": "object"
           },
           "behavior": {
-            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none).",
+            "description": "Agent Rules. short_replies on (the default): a line or two, like a person texting. Off: the agent chooses the length itself. agent_rules: the owner’s own rules for the agent, sent to the model right after the system prompt on every reply (at most 4000 characters, empty = none). ai_off_on_request (off by default): a customer who asks in the chat for the AI to stop gets it turned off for that conversation only, and the owner can type \"AI off\" / \"AI on\" to a customer from the number's own phone.",
             "properties": {
               "short_replies": {
                 "default": true,
@@ -2629,6 +2637,10 @@
               },
               "agent_rules": {
                 "type": "string"
+              },
+              "ai_off_on_request": {
+                "default": false,
+                "type": "boolean"
               }
             },
             "type": "object"

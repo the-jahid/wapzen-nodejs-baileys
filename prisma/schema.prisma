@@ -98,6 +98,11 @@ model ChatAgent {
   // Agent Rules: the owner's own rules, sent to the model right after their
   // prompt on every reply. '' = none. Nothing of ours is added (user rule).
   agentRules                   String    @default("") @map("agent_rules")
+  // Agent Rules > "Turn the AI off when asked": the customer can ask in the
+  // chat for the AI to stop (turn_off_ai), and the owner can type "AI off" /
+  // "AI on" from the phone; either switches only that conversation
+  // (src/whatsapp/ai-off.ts). Off by default.
+  aiOffOnRequest               Boolean   @default(false) @map("ai_off_on_request")
   // The owner's website, which the agent reads while it replies when
   // websiteEnabled is on (src/website/website-reader.ts). Stored as typed.
   websiteUrl                   String    @default("") @map("website_url")

@@ -11,6 +11,12 @@ import {
 } from '../orders/order-tool';
 import type { OrderResult } from '../orders/orders.service';
 import {
+  type ChatAiOff,
+  TURN_OFF_AI_DESCRIPTION,
+  TURN_OFF_AI_FUNCTION,
+  TURN_OFF_AI_PARAMETERS,
+} from '../whatsapp/ai-off';
+import {
   CALL_HUMAN_FUNCTION,
   CALL_HUMAN_PARAMETERS,
   type ChatHumanHelp,
@@ -53,7 +59,8 @@ export type ToolDefinition = {
       | ReturnType<typeof fileParameters>
       | ReturnType<typeof ownerSendParameters>
       | typeof WEBSITE_PARAMETERS
-      | typeof CALL_HUMAN_PARAMETERS;
+      | typeof CALL_HUMAN_PARAMETERS
+      | typeof TURN_OFF_AI_PARAMETERS;
   };
 };
 
@@ -148,6 +155,7 @@ export class ChatToolbox {
     private readonly website?: ChatWebsite,
     private readonly humanHelp?: ChatHumanHelp,
     private readonly ownerSends?: ChatOwnerSends,
+    private readonly aiOff?: ChatAiOff,
   ) {}
 
   // The toolbox for one reply, or null when the agent has nothing it can do,
@@ -155,7 +163,8 @@ export class ChatToolbox {
   // only when orders is given, so with ordering off the model can't call it,
   // send_file only when the agent has files, read_website only when it
   // has a website to read, call_human only when the owner set it up, and
-  // send_to_team only when their prompt asks to send information on.
+  // send_to_team only when their prompt asks to send information on, and
+  // turn_off_ai in every one-to-one chat.
   static for(
     tools: Tool[],
     agentId: string,
@@ -165,6 +174,7 @@ export class ChatToolbox {
     website?: ChatWebsite,
     humanHelp?: ChatHumanHelp,
     ownerSends?: ChatOwnerSends,
+    aiOff?: ChatAiOff,
   ): ChatToolbox | null {
     const box = new ChatToolbox(
       `chat agent ${agentId}`,
@@ -174,6 +184,7 @@ export class ChatToolbox {
       website,
       humanHelp,
       ownerSends,
+      aiOff,
     );
     for (const row of tools) {
       const tool = resolve(row);
@@ -201,7 +212,13 @@ export class ChatToolbox {
     if (website) box.byName.delete(READ_WEBSITE_FUNCTION);
     if (humanHelp) box.byName.delete(CALL_HUMAN_FUNCTION);
     if (ownerSends) box.byName.delete(SEND_TO_TEAM_FUNCTION);
-    return box.byName.size || files.length || website || humanHelp || ownerSends
+    if (aiOff) box.byName.delete(TURN_OFF_AI_FUNCTION);
+    return box.byName.size ||
+      files.length ||
+      website ||
+      humanHelp ||
+      ownerSends ||
+      aiOff
       ? box
       : null;
   }
@@ -362,6 +379,16 @@ export class ChatToolbox {
         },
       });
     }
+    if (this.aiOff) {
+      definitions.push({
+        type: 'function',
+        function: {
+          name: TURN_OFF_AI_FUNCTION,
+          description: TURN_OFF_AI_DESCRIPTION,
+          parameters: TURN_OFF_AI_PARAMETERS,
+        },
+      });
+    }
     return definitions;
   }
 
@@ -409,6 +436,9 @@ export class ChatToolbox {
     }
     if (name === SEND_TO_TEAM_FUNCTION && this.ownerSends) {
       return this.sendToTeam(this.ownerSends, args ?? {});
+    }
+    if (name === TURN_OFF_AI_FUNCTION && this.aiOff) {
+      return this.turnOffAi(this.aiOff);
     }
     const tool = this.byName.get(name);
     if (!tool) return `Unknown tool "${name}".`;
@@ -492,6 +522,23 @@ export class ChatToolbox {
     }
     logger.log(`${this.label} sent a file on WhatsApp`);
     return 'The file has been sent on WhatsApp as its own message.';
+  }
+
+  // Switches the AI off for this chat; once per reply however often it's asked.
+  private aiTurnedOff?: Promise<string>;
+  private turnOffAi(aiOff: ChatAiOff) {
+    this.aiTurnedOff ??= aiOff
+      .turnOff()
+      .then(() => {
+        logger.log(`${this.label} turned the AI off for a chat`);
+        return 'The automatic replies are now off in this chat only. Write one short last message telling the customer that a person from the team will answer them here. You will not reply in this chat again.';
+      })
+      .catch((err: Error) => {
+        this.aiTurnedOff = undefined;
+        logger.warn(`${this.label} could not turn the AI off: ${err.message}`);
+        return "The automatic replies could not be turned off right now. Don't say they were; tell the customer you couldn't do it right now.";
+      });
+    return this.aiTurnedOff;
   }
 
   // Alerts the owner's number; once per reply, and the cooldown is the

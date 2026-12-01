@@ -48,6 +48,7 @@ import { toE164 } from '../orders/orders.types';
 import { PrismaService, TX_OPTIONS } from '../prisma/prisma.service';
 import type { ChatWebsite } from '../tools/chat-toolbox';
 import { readWebsitePage, siteRoot } from '../website/website-reader';
+import { aiSwitchCommand, type ChatAiOff } from './ai-off';
 import { isGroupJid } from './group-chat';
 import {
   type ChatHumanHelp,
@@ -474,19 +475,35 @@ export class ChatResponderService {
 
   // A person wrote to the customer from the number's own WhatsApp: the
   // message joins the thread, as one sent from the dashboard would, so the
-  // agent's next reply knows what was said. The AI stays as it is: only the
-  // conversation's switch turns it off. With no active agent on the number
-  // nothing is saved: the phone is just someone's own WhatsApp then.
+  // agent's next reply knows what was said. The AI stays as it is, unless the
+  // agent has "Turn the AI off when asked" on and the whole message is a
+  // command such as "AI off" or "AI on" (ai-off.ts): that
+  // switches the AI for this one customer and isn't saved, since it's an
+  // instruction, not part of the conversation. With no active agent on the
+  // number nothing happens: the phone is just someone's own WhatsApp then.
   async personSent(sent: PersonSent) {
     const phone = await this.prisma.phoneNumber.findUnique({
       where: { id: sent.phoneNumberId },
       select: {
         userId: true,
-        chatAgent: { select: { id: true, status: true } },
+        chatAgent: {
+          select: { id: true, status: true, aiOffOnRequest: true },
+        },
       },
     });
     if (phone?.chatAgent?.status !== 'active') return;
     const chatAgentId = phone.chatAgent.id;
+
+    // Only while the owner switched "Turn the AI off when asked" on in Agent
+    // Rules; otherwise "AI off" is saved like any other message.
+    const command =
+      phone.chatAgent.aiOffOnRequest !== true || isGroupJid(sent.peerJid)
+        ? undefined
+        : aiSwitchCommand(sent.text);
+    if (command) {
+      await this.switchFromPhone(sent, phone.userId, chatAgentId, command);
+      return;
+    }
 
     const found = await this.prisma.chatConversation.findFirst({
       where: {
@@ -525,6 +542,44 @@ export class ChatResponderService {
     });
   }
 
+  // The owner typed "AI off" / "AI on" to a customer from the phone: every
+  // thread this customer has on this number (their "@lid" and their number)
+  // switches, and no other. With no thread yet, one is opened on the JID new
+  // threads use, so the customer's first message finds the AI already off.
+  private async switchFromPhone(
+    sent: PersonSent,
+    userId: string,
+    chatAgentId: string,
+    command: 'off' | 'on',
+  ) {
+    const on = command === 'on';
+    const { count } = await this.prisma.chatConversation.updateMany({
+      where: {
+        phoneNumberId: sent.phoneNumberId,
+        peerJid: { in: sent.peerJids },
+      },
+      // The owner is handling it, so it isn't flagged "Human needed".
+      data: { aiReplyEnabled: on, needsAttention: false },
+    });
+    if (!count && !on) {
+      const id = await ensureConversation(this.prisma, {
+        userId,
+        phoneNumberId: sent.phoneNumberId,
+        chatAgentId,
+        peerJid: sent.peerJid,
+        peerPhone: sent.peerPhone,
+      });
+      await this.prisma.chatConversation.update({
+        where: { id },
+        data: { aiReplyEnabled: false, needsAttention: false },
+      });
+    }
+    this.logger.log(
+      `AI turned ${command} from the phone for ${sent.peerJid} on ${sent.phoneNumberId}`,
+    );
+    activity(`AI turned ${command} for a chat from the phone: ${chatAgentId}`);
+  }
+
   // Answers as the agent and returns what was sent, or '' when nothing was.
   private async replyAs(agent: ReplyingAgent, chat: ReadChat) {
     // Replies come from GPT-6 Luna, with the same OpenAI key as voice notes.
@@ -556,6 +611,7 @@ export class ChatResponderService {
           this.transcriptFor(agent, chat),
         ]);
       const humanHelp = this.humanHelpFor(agent, chat);
+      const aiOff = this.aiOffFor(agent, chat);
       const toolbox = ChatToolbox.for(
         agent.tools.map((t) => t.tool),
         agent.id,
@@ -565,6 +621,7 @@ export class ChatResponderService {
         website,
         humanHelp,
         ownerSends,
+        aiOff,
       );
       // The language the owner set, read from the prompt once and remembered,
       // and when they set none, the language the customer writes in. Named in
@@ -1126,30 +1183,59 @@ export class ChatResponderService {
     }
   }
 
+  // What turn_off_ai does in this chat: the customer asked for the AI to stop,
+  // so it does, for this customer only (ai-off.ts). Not in groups, which have
+  // their own switch. Unlike pauseForHuman a failure reaches the model, so it
+  // doesn't tell the customer the replies stopped when they didn't.
+  private aiOffFor(
+    agent: ReplyingAgent,
+    chat: IncomingChat,
+  ): ChatAiOff | undefined {
+    // Off unless the owner switched it on in Agent Rules; a row read before
+    // the column existed has none, which means off.
+    if (agent.aiOffOnRequest !== true || isGroupJid(chat.peerJid)) {
+      return undefined;
+    }
+    return {
+      turnOff: async () => {
+        await this.switchAiOff(agent, chat);
+        activity(
+          `AI turned off by the customer: ${agent.user.email} - ${agent.agentName}`,
+        );
+      },
+    };
+  }
+
+  // Turns the AI off for this one customer, exactly as the Conversations page
+  // switch does, and flags the conversation red ("Human needed") until the AI
+  // is switched back on. The reply being written now still goes out. The
+  // thread is made if it's the customer's first message, since the turn is
+  // saved only after the reply.
+  private async switchAiOff(agent: ReplyingAgent, chat: IncomingChat) {
+    const id = await ensureConversation(this.prisma, {
+      userId: agent.userId,
+      phoneNumberId: chat.phoneNumberId,
+      chatAgentId: agent.id,
+      peerJid: chat.peerJid,
+      peerPhone: chat.peerPhone,
+      peerName: chat.peerName,
+    });
+    await this.prisma.chatConversation.update({
+      where: { id },
+      data: { aiReplyEnabled: false, needsAttention: true },
+    });
+  }
+
   // After a sent alert, with the owner's say-so: the AI stops replying to this
-  // customer, exactly as the Conversations page switch does, so a person takes
-  // over, and the conversation is flagged red ("Human needed") until the AI is
-  // switched back on. The reply being written now still goes out. The thread is made if
-  // it's the customer's first message, since the turn is saved only after the
-  // reply. A failure is logged and the AI simply stays on.
+  // customer (switchAiOff), so a person takes over. A failure is logged and the
+  // AI simply stays on.
   private async pauseForHuman(
     agent: ReplyingAgent,
     chat: IncomingChat,
     label: string,
   ) {
     try {
-      const id = await ensureConversation(this.prisma, {
-        userId: agent.userId,
-        phoneNumberId: chat.phoneNumberId,
-        chatAgentId: agent.id,
-        peerJid: chat.peerJid,
-        peerPhone: chat.peerPhone,
-        peerName: chat.peerName,
-      });
-      await this.prisma.chatConversation.update({
-        where: { id },
-        data: { aiReplyEnabled: false, needsAttention: true },
-      });
+      await this.switchAiOff(agent, chat);
       activity(`AI handed a chat to a person: ${label}`);
     } catch (err) {
       this.logger.error(

@@ -160,6 +160,7 @@ export class ChatAgentsService {
           filesEnabled: req.files?.files_enabled ?? true,
           shortReplies: req.behavior?.short_replies ?? true,
           agentRules: cleanText(req.behavior?.agent_rules ?? ''),
+          aiOffOnRequest: req.behavior?.ai_off_on_request ?? false,
           humanInterventionDescription: cleanText(
             req.human_intervention?.human_intervention_description ?? '',
           ),
@@ -299,6 +300,9 @@ export class ChatAgentsService {
       }
       if (req.behavior?.agent_rules !== undefined) {
         data.agentRules = cleanText(req.behavior.agent_rules);
+      }
+      if (req.behavior?.ai_off_on_request !== undefined) {
+        data.aiOffOnRequest = req.behavior.ai_off_on_request;
       }
       const human = req.human_intervention;
       if (human?.human_intervention_enabled !== undefined) {

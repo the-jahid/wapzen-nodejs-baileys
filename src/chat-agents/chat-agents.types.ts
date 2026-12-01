@@ -109,7 +109,11 @@ export type ChatAgentInput = {
   media?: { voice_messages_enabled?: boolean; images_enabled?: boolean };
   website?: { website_enabled?: boolean; website_url?: string };
   files?: { files_enabled?: boolean };
-  behavior?: { short_replies?: boolean; agent_rules?: string };
+  behavior?: {
+    short_replies?: boolean;
+    agent_rules?: string;
+    ai_off_on_request?: boolean;
+  };
   human_intervention?: {
     human_intervention_enabled?: boolean;
     human_intervention_description?: string;
@@ -145,8 +149,14 @@ export type ChatAgentResource = {
   files: { files_enabled: boolean };
   // Agent Rules. short_replies = a line or two, like a person texting; off,
   // as long as it judges best. agent_rules: the owner's own rules, sent right
-  // after their prompt; '' = none.
-  behavior: { short_replies: boolean; agent_rules: string };
+  // after their prompt; '' = none. ai_off_on_request: a customer can ask in
+  // the chat for the AI to stop, and the owner can type "AI off" / "AI on" from
+  // the phone, each for that conversation only; off by default.
+  behavior: {
+    short_replies: boolean;
+    agent_rules: string;
+    ai_off_on_request: boolean;
+  };
   // When the agent should bring a person in, and the WhatsApp number it tells
   // (from its own number; optional, '' = none). On while enabled and the
   // description is filled in.
@@ -237,6 +247,8 @@ export function toResource(
     behavior: {
       short_replies: row.shortReplies,
       agent_rules: row.agentRules,
+      // A row read before the column existed has none, which means off.
+      ai_off_on_request: row.aiOffOnRequest === true,
     },
     human_intervention: {
       human_intervention_enabled: row.humanInterventionEnabled,
@@ -321,7 +333,11 @@ const SECTIONS: Record<
   media: { voice_messages_enabled: 'boolean', images_enabled: 'boolean' },
   website: { website_enabled: 'boolean', website_url: 'string' },
   files: { files_enabled: 'boolean' },
-  behavior: { short_replies: 'boolean', agent_rules: 'string' },
+  behavior: {
+    short_replies: 'boolean',
+    agent_rules: 'string',
+    ai_off_on_request: 'boolean',
+  },
   human_intervention: {
     human_intervention_enabled: 'boolean',
     human_intervention_description: 'string',
@@ -416,6 +432,7 @@ export function validateUpdate(req: ChatAgentInput): void {
     req.files?.files_enabled !== undefined ||
     req.behavior?.short_replies !== undefined ||
     req.behavior?.agent_rules !== undefined ||
+    req.behavior?.ai_off_on_request !== undefined ||
     req.human_intervention?.human_intervention_enabled !== undefined ||
     req.human_intervention?.human_intervention_description !== undefined ||
     req.human_intervention?.human_intervention_phone !== undefined ||
