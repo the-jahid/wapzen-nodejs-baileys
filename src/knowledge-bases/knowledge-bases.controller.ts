@@ -29,6 +29,7 @@ import {
   NewSource,
   parseAddSources,
   parseCreate,
+  parseSourceText,
   parseUpdate,
   titleFromFilename,
   titleProblem,
@@ -160,6 +161,47 @@ export class KnowledgeBasesController {
       : parseAddSources(req.body);
     const data = await this.knowledgeBases.addSources(kb, entries);
     return envelope('Knowledge base sources added successfully', data);
+  }
+
+  // One source with its stored text (a file's extracted text).
+  @Get(':knowledge_base_id/sources/:source_id')
+  async getSource(
+    @CurrentUser() user: User,
+    @Param('knowledge_base_id') id: string,
+    @Param('source_id') sourceId: string,
+  ) {
+    const data = await this.knowledgeBases.getSource(
+      user.id,
+      id.trim(),
+      sourceId.trim(),
+    );
+    return {
+      success: true,
+      message: 'Knowledge base source retrieved successfully',
+      data,
+    };
+  }
+
+  // Replaces a source's text and re-indexes it: { "text": "..." }.
+  @Patch(':knowledge_base_id/sources/:source_id')
+  async updateSource(
+    @CurrentUser() user: User,
+    @Param('knowledge_base_id') id: string,
+    @Param('source_id') sourceId: string,
+    @Body() body: unknown,
+  ) {
+    const text = parseSourceText(body);
+    const data = await this.knowledgeBases.updateSource(
+      user.id,
+      id.trim(),
+      sourceId.trim(),
+      text,
+    );
+    return {
+      success: true,
+      message: 'Knowledge base source updated successfully',
+      data,
+    };
   }
 
   @Delete(':knowledge_base_id/sources/:source_id')

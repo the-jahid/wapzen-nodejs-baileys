@@ -365,3 +365,47 @@ function invalidBody() {
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+// One source with its stored text (GET/PATCH .../sources/:source_id). A file
+// source's text is what was extracted from the document.
+export function toSourceDetail(
+  s: Pick<
+    KnowledgeBaseSource,
+    'id' | 'knowledgeBaseId' | 'type' | 'title' | 'content' | 'chunkCount'
+  >,
+) {
+  return {
+    source_id: s.id,
+    knowledge_base_id: s.knowledgeBaseId,
+    type: s.type,
+    title: s.title,
+    text: s.content,
+    chunk_count: s.chunkCount,
+  };
+}
+
+// The body of PATCH .../sources/:source_id: { "text": "..." }.
+export function parseSourceText(body: unknown): string {
+  const b = requireObject(body);
+  if (typeof b.text !== 'string') {
+    throw invalidFields([{ field: 'text', message: 'text is required' }]);
+  }
+  const text = b.text.trim();
+  if (!text) {
+    throw invalidFields([
+      {
+        field: 'text',
+        message: 'text cannot be empty; delete the source instead',
+      },
+    ]);
+  }
+  if (text.length > MAX_SOURCE_TEXT_LENGTH) {
+    throw invalidFields([
+      {
+        field: 'text',
+        message: `text is longer than ${MAX_SOURCE_TEXT_LENGTH} characters`,
+      },
+    ]);
+  }
+  return text;
+}

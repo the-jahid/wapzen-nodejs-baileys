@@ -9,6 +9,7 @@ import {
   CreateInput,
   NewSource,
   toResource,
+  toSourceDetail,
   UpdateInput,
 } from './knowledge-bases.types';
 
@@ -19,8 +20,8 @@ type StoredSource = {
   content: string;
 };
 
-// What a resource lists per source. The content is stored to be re-chunked,
-// never returned.
+// What a resource lists per source. The content is only returned by the
+// single-source endpoint, where the dashboard shows it for editing.
 const SOURCES = {
   select: { id: true, type: true, title: true, chunkCount: true },
   orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
@@ -225,6 +226,74 @@ export class KnowledgeBasesService {
 
     await this.setStatus(kb, 'complete');
     return toResource(await this.load(kb.userId, kb.id, true));
+  }
+
+  // One source with its stored text, for the dashboard's edit view.
+  async getSource(userId: string, knowledgeBaseId: string, sourceId: string) {
+    const kb = await this.load(userId, knowledgeBaseId, false);
+    const source = await this.prisma.knowledgeBaseSource.findFirst({
+      where: { id: sourceId, knowledgeBaseId: kb.id },
+    });
+    if (!source) throw sourceNotFound();
+    return toSourceDetail(source);
+  }
+
+  // Replaces a source's text and re-indexes it under the same ids. Vectors
+  // first, row second, like delete: until the row changes it still describes
+  // what is in Pinecone. If the re-index fails part way, the old text is
+  // indexed back so the knowledge base never answers from half an edit.
+  async updateSource(
+    userId: string,
+    knowledgeBaseId: string,
+    sourceId: string,
+    text: string,
+  ) {
+    const kb = await this.loadForSources(userId, knowledgeBaseId);
+    const source = await this.prisma.knowledgeBaseSource.findFirst({
+      where: { id: sourceId, knowledgeBaseId: kb.id },
+    });
+    if (!source) throw sourceNotFound();
+    if (source.content === text) return toSourceDetail(source);
+
+    await this.setStatus(kb, 'in_progress');
+    const edited = { ...source, content: text };
+    let chunkCount: number;
+    try {
+      chunkCount = await this.indexer.replaceSourceVectors(
+        kb,
+        edited,
+        source.chunkCount,
+      );
+    } catch (err) {
+      this.logger.error(
+        `knowledge base ${kb.id}: re-indexing source ${sourceId} failed: ${(err as Error).message}`,
+      );
+      const stale = Math.max(
+        source.chunkCount,
+        this.indexer.chunkCount(kb, text),
+      );
+      const restored = await this.indexer
+        .replaceSourceVectors(kb, source, stale)
+        .then(() => true)
+        .catch((restore: Error) => {
+          this.logger.error(
+            `knowledge base ${kb.id}: restoring source ${sourceId} failed: ${restore.message}`,
+          );
+          return false;
+        });
+      await this.setStatus(kb, restored ? kb.status : 'error');
+      throw apiError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        'failed to index the edited text; the source was left as it was',
+      );
+    }
+
+    const row = await this.prisma.knowledgeBaseSource.update({
+      where: { id: source.id },
+      data: { content: text, chunkCount },
+    });
+    await this.setStatus(kb, 'complete');
+    return toSourceDetail(row);
   }
 
   // Vectors first, row second: the row is what the vector ids are rebuilt

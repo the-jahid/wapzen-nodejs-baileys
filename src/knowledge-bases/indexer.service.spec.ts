@@ -223,3 +223,42 @@ describe('IndexerService for an older knowledge base', () => {
     });
   });
 });
+
+describe('replaceSourceVectors (edited source text)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('writes the new chunks over the same ids and deletes the leftovers', async () => {
+    const { indexer, pinecone } = setup();
+    const source = {
+      id: 's1',
+      type: 'file',
+      title: 'cv.pdf',
+      content: 'Short new text.',
+    };
+    const count = await indexer.replaceSourceVectors(a1, source, 3);
+
+    expect(count).toBe(1);
+    const upserted = pinecone('/vectors/upsert').flatMap((c) =>
+      c.body.vectors.map((v) => v.id),
+    );
+    expect(upserted).toEqual([`${a1.id}/cv.pdf`]);
+    expect(pinecone('/vectors/delete').map((c) => c.body.ids)).toEqual([
+      [`${a1.id}/cv.pdf#2`, `${a1.id}/cv.pdf#3`],
+    ]);
+  });
+
+  it('embeds before writing, so a failed embedding leaves Pinecone untouched', async () => {
+    const { indexer, calls } = setup();
+    (global.fetch as jest.Mock).mockImplementationOnce(() =>
+      Promise.resolve(new Response('{}', { status: 500 })),
+    );
+    await expect(
+      indexer.replaceSourceVectors(
+        a1,
+        { id: 's1', type: 'text', title: 'Guide', content: 'New text.' },
+        2,
+      ),
+    ).rejects.toThrow();
+    expect(calls.filter((c) => c.url.startsWith(HOST))).toHaveLength(0);
+  });
+});

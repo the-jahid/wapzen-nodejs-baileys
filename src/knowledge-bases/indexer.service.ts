@@ -155,6 +155,51 @@ export class IndexerService {
     }
   }
 
+  // How many chunks (so vectors) a text makes in this knowledge base.
+  chunkCount(kb: KnowledgeBase, content: string): number {
+    return chunkText(content, kb.minChunkSize, kb.maxChunkSize).length;
+  }
+
+  // Re-indexes one source whose text was edited, under the same ids, and
+  // returns its new chunk count. Everything is embedded before anything is
+  // written, so a failed embedding leaves the old vectors as they were. Then
+  // the chunks are upserted over the old ids and any ids the source used
+  // beyond its new count (staleCount says how many it may have) are deleted,
+  // so no chunk of the old text stays searchable.
+  async replaceSourceVectors(
+    kb: KnowledgeBase,
+    source: StoredSource,
+    staleCount: number,
+  ): Promise<number> {
+    const namespace = this.namespaceOf(kb);
+    const chunks = chunkText(source.content, kb.minChunkSize, kb.maxChunkSize);
+    const embeddings = chunks.length ? await this.embed(chunks) : [];
+    const ids = chunks.map((_, i) => vectorId(kb, source.title, i));
+    await this.upsert(
+      namespace,
+      chunks.map((text, i) => ({
+        id: ids[i],
+        values: embeddings[i],
+        metadata: {
+          knowledge_base_id: kb.id,
+          source_id: source.id,
+          type: source.type,
+          title: source.title,
+          chunk_index: i,
+          text,
+        },
+      })),
+    );
+    if (staleCount > chunks.length) {
+      const leftovers = Array.from(
+        { length: staleCount - chunks.length },
+        (_, i) => vectorId(kb, source.title, chunks.length + i),
+      );
+      await this.deleteIds(namespace, leftovers);
+    }
+    return chunks.length;
+  }
+
   // Removes one source's vectors, rebuilding the ids from its title and
   // stored chunk count. Nothing to do for a source that was never indexed.
   async deleteSourceVectors(
