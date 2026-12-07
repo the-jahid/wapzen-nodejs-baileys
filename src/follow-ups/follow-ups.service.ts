@@ -260,7 +260,9 @@ export class FollowUpsService implements OnModuleInit, OnModuleDestroy {
         agentName: true,
         systemPrompt: true,
         status: true,
-        user: { select: { email: true, noReplyLimitUntil: true } },
+        user: {
+          select: { email: true, noReplyLimitUntil: true, replyLimit: true },
+        },
         phoneNumber: { select: { phoneNumber: true, status: true } },
       },
     });

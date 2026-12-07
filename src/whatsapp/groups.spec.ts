@@ -584,6 +584,7 @@ describe('messages in a group', () => {
             trialEndedAt: null,
             aiReplyCount: 0,
             hourlyReplyLimit: null,
+            replyLimit: null,
           },
         }).hourly_limit_resets_at,
       ).toBeUndefined();
@@ -635,6 +636,7 @@ describe('messages in a group', () => {
             trialEndedAt: null,
             aiReplyCount: 0,
             hourlyReplyLimit: null,
+            replyLimit: null,
           },
         });
       expect((await resource()).hourly_limit_resets_at).toBeUndefined();
@@ -670,6 +672,7 @@ describe('messages in a group', () => {
             trialEndedAt: null,
             aiReplyCount: 0,
             hourlyReplyLimit: null,
+            replyLimit: null,
           },
         }).hourly_limit_resets_at,
       ).toBeUndefined();
@@ -897,6 +900,33 @@ describe('the free trial', () => {
     const user = await userOf(userId);
     expect(user.aiReplyCount).toBe(FREE_TRIAL_REPLIES + 10);
     expect(user.trialEndedAt).toBeNull();
+  });
+
+  it('counts bought replies past the free trial, even with a paid-plan date, and stops at the last', async () => {
+    const { userId, id, sock } = await linkedNumber();
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        replyLimit: FREE_TRIAL_REPLIES + 50,
+        aiReplyCount: FREE_TRIAL_REPLIES + 48,
+        noReplyLimitUntil: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    });
+    // Under the bought number the dashboard shows a paid plan.
+    expect((await agents().get(userId, (await agentOn(id)).id)).free_trial).toBe(undefined);
+
+    incoming(sock, CONTACT, { conversation: 'hello' });
+    await repliesOn(sock);
+    expect((await userOf(userId)).aiReplyCount).toBe(FREE_TRIAL_REPLIES + 49);
+    expect((await agentOn(id)).status).toBe('active');
+
+    incoming(sock, CONTACT, { conversation: 'one more' });
+    await repliesOn(sock, 2);
+    const user = await userOf(userId);
+    expect(user.aiReplyCount).toBe(FREE_TRIAL_REPLIES + 50);
+    expect(user.trialEndedAt).not.toBeNull();
+    expect((await agentOn(id)).status).toBe('inactive');
+    expect((await agents().get(userId, (await agentOn(id)).id)).free_trial_ended).toBe(true);
   });
 
   it('stops an account already past it at the next message', async () => {

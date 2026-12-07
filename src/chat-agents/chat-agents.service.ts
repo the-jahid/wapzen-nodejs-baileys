@@ -502,7 +502,7 @@ export class ChatAgentsService {
 async function trialOver(tx: Tx, userId: string) {
   const user = await tx.user.findUnique({
     where: { id: userId },
-    select: { noReplyLimitUntil: true, trialEndedAt: true },
+    select: { noReplyLimitUntil: true, trialEndedAt: true, replyLimit: true },
   });
   return !!user && freeTrialEnded(user);
 }

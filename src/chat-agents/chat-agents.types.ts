@@ -51,7 +51,11 @@ const HOUR_MS = 60 * 60 * 1000;
 // card (free_trial_ended). An account on a paid plan isn't counted.
 export const FREE_TRIAL_REPLIES = 200;
 
-type PlanUser = { noReplyLimitUntil: Date | null; trialEndedAt: Date | null };
+type PlanUser = {
+  noReplyLimitUntil: Date | null;
+  trialEndedAt: Date | null;
+  replyLimit: number | null;
+};
 type TrialUser = PlanUser & {
   aiReplyCount: number;
   hourlyReplyLimit: number | null;
@@ -63,8 +67,17 @@ export function onPaidPlan(user: Pick<PlanUser, 'noReplyLimitUntil'>) {
   return until != null && until.getTime() > Date.now();
 }
 
+// Whether the account's AI replies are counted: on the free trial, or a set
+// number bought (users.reply_limit), which counts even with a paid-plan date.
+export function countsReplies(
+  user: Pick<PlanUser, 'noReplyLimitUntil' | 'replyLimit'>,
+) {
+  return user.replyLimit != null || !onPaidPlan(user);
+}
+
+// The account's counted replies are used up (free trial or bought replies).
 export function freeTrialEnded(user: PlanUser) {
-  return user.trialEndedAt != null && !onPaidPlan(user);
+  return user.trialEndedAt != null && countsReplies(user);
 }
 
 // The prompt is resent with every reply, so its length is capped (Go
@@ -198,6 +211,7 @@ function planSelect() {
     trialEndedAt: true,
     aiReplyCount: true,
     hourlyReplyLimit: true,
+    replyLimit: true,
   } as const;
 }
 
@@ -287,7 +301,12 @@ export function toLiveState(
 }
 
 function trialState(user: TrialUser) {
-  if (onPaidPlan(user)) return {};
+  if (!countsReplies(user)) return {};
+  // Bought replies show as a paid plan until they run out; the dashboard's
+  // free-trial counter and warnings are for free accounts only.
+  if (user.replyLimit != null) {
+    return freeTrialEnded(user) ? { free_trial_ended: true } : {};
+  }
   return {
     ...(freeTrialEnded(user) ? { free_trial_ended: true } : {}),
     free_trial: { used: user.aiReplyCount, limit: FREE_TRIAL_REPLIES },

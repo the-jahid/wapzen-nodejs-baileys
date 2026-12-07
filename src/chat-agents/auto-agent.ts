@@ -44,6 +44,7 @@ export async function ensureAgentForNumber(
         maxChatAgents: true,
         noReplyLimitUntil: true,
         trialEndedAt: true,
+        replyLimit: true,
       },
     });
     if (!owner) return { kind: 'at_limit' };

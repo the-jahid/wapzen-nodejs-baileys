@@ -15,7 +15,7 @@ import {
   GROUP_HOURLY_REPLY_LIMIT,
   HOURLY_LIMITS_ON,
   HOURLY_REPLY_LIMIT,
-  onPaidPlan,
+  countsReplies,
 } from '../chat-agents/chat-agents.types';
 import { ChatMemoryService } from '../chat-memory/chat-memory.service';
 import {
@@ -128,7 +128,11 @@ type ReplyingAgent = ChatAgent & {
     knowledgeBase: { id: string; pineconeNamespace: string | null };
   }[];
   phoneNumber: { phoneNumber: string | null } | null;
-  user: { email: string; noReplyLimitUntil: Date | null };
+  user: {
+    email: string;
+    noReplyLimitUntil: Date | null;
+    replyLimit: number | null;
+  };
 };
 
 type ReplyQuotaAgent = Pick<
@@ -254,7 +258,7 @@ export class ChatResponderService {
     try {
       sent = await send();
       if (!sent) return 'skipped';
-      if (trialCount === FREE_TRIAL_REPLIES) await this.endTrial(agent);
+      if (trialCount === 'last') await this.endTrial(agent);
       return 'sent';
     } finally {
       if (!sent) {
@@ -326,7 +330,9 @@ export class ChatResponderService {
             },
           },
           phoneNumber: { select: { phoneNumber: true } },
-          user: { select: { email: true, noReplyLimitUntil: true } },
+          user: {
+            select: { email: true, noReplyLimitUntil: true, replyLimit: true },
+          },
         },
       }),
       // A person switched the AI off for this contact in the dashboard.
@@ -798,7 +804,7 @@ export class ChatResponderService {
       sent = true;
       // The trial's last reply went out: the agent stops now, so the
       // dashboard says so before the next message comes.
-      if (trialCount === FREE_TRIAL_REPLIES) await this.endTrial(agent);
+      if (trialCount === 'last') await this.endTrial(agent);
       // The record says which files went out, what was passed to the team and
       // which order was placed, or the agent would forget, and send or place
       // them again or take them back. The customer already has the files, and
@@ -834,23 +840,28 @@ export class ChatResponderService {
     }
   }
 
-  // Takes one of a free account's FREE_TRIAL_REPLIES before asking the model,
-  // in one statement so replies running together can't overshoot it. Returns
-  // the account's count with this reply, true when it isn't counted (paid
-  // plan, or the count failed: that mustn't silence the agent), or false when
-  // the trial is used up, which also stops the account's agents.
+  // Takes one of the account's counted replies (a free account's
+  // FREE_TRIAL_REPLIES, or the users.reply_limit it bought) before asking the
+  // model, in one statement so replies running together can't overshoot it.
+  // Returns 'last' when this reply is the final one, true when it's fine or
+  // isn't counted (paid plan, or the count failed: that mustn't silence the
+  // agent), or false when they're used up, which also stops the account's
+  // agents.
   private async claimTrialReply(
     agent: ReplyQuotaAgent,
-  ): Promise<number | boolean> {
-    if (onPaidPlan(agent.user)) return true;
+  ): Promise<'last' | boolean> {
+    if (!countsReplies(agent.user)) return true;
     try {
-      const [claimed] = await this.prisma.$queryRaw<{ count: number }[]>`
+      const [claimed] = await this.prisma.$queryRaw<
+        { count: number; limit: number }[]
+      >`
         UPDATE users SET ai_reply_count = ai_reply_count + 1
         WHERE id = ${agent.userId}
           AND trial_ended_at IS NULL
-          AND ai_reply_count < ${FREE_TRIAL_REPLIES}
-        RETURNING ai_reply_count AS count`;
-      if (claimed) return claimed.count;
+          AND ai_reply_count < COALESCE(reply_limit, ${FREE_TRIAL_REPLIES})
+        RETURNING ai_reply_count AS count,
+          COALESCE(reply_limit, ${FREE_TRIAL_REPLIES}) AS "limit"`;
+      if (claimed) return claimed.count >= claimed.limit ? 'last' : true;
     } catch (err) {
       this.logger.error(
         `counting chat agent ${agent.id}'s trial reply failed: ${(err as Error).message}`,
@@ -863,7 +874,7 @@ export class ChatResponderService {
 
   // Hands back a trial reply claimed for a message that got no answer.
   private async releaseTrialReply(agent: ReplyQuotaAgent) {
-    if (onPaidPlan(agent.user)) return;
+    if (!countsReplies(agent.user)) return;
     await this.prisma.user
       .updateMany({
         where: {
