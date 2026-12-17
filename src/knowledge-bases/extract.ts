@@ -1,7 +1,15 @@
 import { extname } from 'node:path';
 import mammoth from 'mammoth';
 import { extractText as extractPdfText } from 'unpdf';
+import { IMAGE_TYPES } from './image-text';
 import { MAX_SOURCE_TEXT_LENGTH } from './knowledge-bases.types';
+import {
+  legacyWord,
+  openZip,
+  presentation,
+  spreadsheet,
+  UnreadableFileError,
+} from './office';
 
 // Reads the text out of an uploaded file, ported from the Go server's
 // internal/knowledgebases/extract.go. Extraction is the server's job so the
@@ -11,7 +19,15 @@ import { MAX_SOURCE_TEXT_LENGTH } from './knowledge-bases.types';
 // controller reports it as a field error naming the file, not as a 500.
 export class ExtractionError extends Error {}
 
-type Extractor = (data: Buffer) => Promise<string> | string;
+// Reads the text in an image. Passed in because it calls OpenAI with the
+// server's key; extraction stays a function of the file otherwise.
+export type ImageReader = (data: Buffer, mimetype: string) => Promise<string>;
+
+type Extractor = (
+  data: Buffer,
+  extension: string,
+  readImage?: ImageReader,
+) => Promise<string> | string;
 
 // Routed on the extension: the browser's content type isn't reliable, and
 // several of these formats share one.
@@ -31,25 +47,26 @@ const EXTRACTORS: Record<string, Extractor> = {
   '.html': html,
   '.htm': html,
   '.docx': docx,
+  '.doc': office(legacyWord),
   '.pdf': pdf,
+  '.xlsx': office(spreadsheet),
+  '.xls': office(spreadsheet),
+  '.pptx': office(presentation),
+  ...Object.fromEntries(Object.keys(IMAGE_TYPES).map((ext) => [ext, image])),
 };
 
 export const SUPPORTED_EXTENSIONS = Object.keys(EXTRACTORS).sort();
 
-// The normalized text of an uploaded file, or an ExtractionError.
+// The normalized text of an uploaded file, or an ExtractionError. readImage
+// is required for an image; any other format is read here.
 export async function extractText(
   filename: string,
   data: Buffer,
+  readImage?: ImageReader,
 ): Promise<string> {
   const extension = extname(filename.trim()).toLowerCase();
   const extract = EXTRACTORS[extension];
   if (!extract) {
-    // .doc is a different binary format, not an older .docx.
-    if (extension === '.doc') {
-      throw unsupported(
-        'legacy .doc files cannot be read; save the document as .docx or .pdf',
-      );
-    }
     if (!extension) {
       throw unsupported(
         'the file has no extension, so its format cannot be determined',
@@ -60,7 +77,7 @@ export async function extractText(
     );
   }
 
-  const text = normalize(await extract(data));
+  const text = normalize(await extract(data, extension, readImage));
   if (!text)
     throw new ExtractionError('no text could be extracted from this file');
   const length = [...text].length;
@@ -137,10 +154,37 @@ function decodeEntities(text: string): string {
 
 async function docx(data: Buffer): Promise<string> {
   try {
+    await openZip(data, '.docx document');
     return (await mammoth.extractRawText({ buffer: data })).value;
-  } catch {
+  } catch (err) {
+    if (err instanceof UnreadableFileError) throw unsupported(err.message);
     throw unsupported('the file is not a readable .docx document');
   }
+}
+
+// An office.ts reader, its refusals reported as unsupported files.
+function office(
+  read: (data: Buffer, extension: string) => Promise<string>,
+): Extractor {
+  return async (data, extension) => {
+    try {
+      return await read(data, extension);
+    } catch (err) {
+      if (err instanceof UnreadableFileError) throw unsupported(err.message);
+      throw err;
+    }
+  };
+}
+
+// An image with nothing the model could read or describe comes back empty,
+// which extractText reports as "no text could be extracted".
+async function image(
+  data: Buffer,
+  extension: string,
+  readImage?: ImageReader,
+): Promise<string> {
+  if (!readImage) throw new Error('reading an image needs an ImageReader');
+  return readImage(data, IMAGE_TYPES[extension]);
 }
 
 // A scanned PDF has no text layer and comes back empty, which extractText

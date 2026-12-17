@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   Param,
   Patch,
   Post,
@@ -13,12 +14,14 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import multer from 'multer';
 import type { User } from '../generated/prisma/client';
 import { ClerkAuthGuard, CurrentUser } from '../auth/auth.guard';
-import { ExtractionError, extractText } from './extract';
+import { ExtractionError, extractText, type ImageReader } from './extract';
+import { ImageReadError, readImageText } from './image-text';
 import { KnowledgeBasesService } from './knowledge-bases.service';
 import {
   apiError,
@@ -48,7 +51,18 @@ const upload = multer({
 @UseGuards(ClerkAuthGuard)
 @Controller(['v1/knowledge-base', 'v1/dashboard/knowledge-base'])
 export class KnowledgeBasesController {
-  constructor(private readonly knowledgeBases: KnowledgeBasesService) {}
+  private readonly readImage: ImageReader;
+
+  constructor(
+    private readonly knowledgeBases: KnowledgeBasesService,
+    config: ConfigService,
+  ) {
+    // Indexing needs the same key, so loadForSources has refused the request
+    // before an image could be read without one.
+    const openaiKey = config.get<string>('OPENAI_API_KEY', '').trim();
+    this.readImage = (data, mimetype) =>
+      readImageText(openaiKey, data, mimetype);
+  }
 
   @Get()
   async list(
@@ -157,7 +171,7 @@ export class KnowledgeBasesController {
   ) {
     const kb = await this.knowledgeBases.loadForSources(user.id, id.trim());
     const entries = req.is('multipart/form-data')
-      ? await readUpload(req, res)
+      ? await readUpload(req, res, this.readImage)
       : parseAddSources(req.body);
     const data = await this.knowledgeBases.addSources(kb, entries);
     return envelope('Knowledge base sources added successfully', data);
@@ -225,10 +239,17 @@ export class KnowledgeBasesController {
   }
 }
 
+const logger = new Logger(KnowledgeBasesController.name);
+
 // Reads the upload and turns each file into a source. Every file is extracted
 // before anything is stored, so one unreadable document refuses the whole
-// batch with a field error naming it, instead of four of five landing.
-async function readUpload(req: Request, res: Response): Promise<NewSource[]> {
+// batch with a field error naming it, instead of four of five landing. The
+// files are read at once: an image takes the model several seconds.
+async function readUpload(
+  req: Request,
+  res: Response,
+  readImage: ImageReader,
+): Promise<NewSource[]> {
   const failure = await new Promise<unknown>((resolve) =>
     upload(req, res, resolve),
   );
@@ -243,29 +264,41 @@ async function readUpload(req: Request, res: Response): Promise<NewSource[]> {
     ]);
   }
 
+  const results = await Promise.allSettled(
+    files.map(async (file, i): Promise<NewSource> => {
+      // A supplied title wins; a blank or missing one falls back to the name.
+      const title = titles[i]?.trim() || titleFromFilename(file.originalname);
+      const problem = titleProblem(title);
+      if (problem) throw new ExtractionError(problem);
+      const text = await extractText(file.originalname, file.buffer, readImage);
+      return { type: 'file', title, text };
+    }),
+  );
+
   const entries: NewSource[] = [];
   const errors: { field: string; message: string }[] = [];
-  for (const [i, file] of files.entries()) {
-    const field = `files[${i}]`;
-    // A supplied title wins; a blank or missing one falls back to the name.
-    const title = titles[i]?.trim() || titleFromFilename(file.originalname);
-    const problem = titleProblem(title);
-    if (problem) {
-      errors.push({ field, message: `${file.originalname}: ${problem}` });
+  for (const [i, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      entries.push(result.value);
       continue;
     }
-    try {
-      const text = await extractText(file.originalname, file.buffer);
-      entries.push({ type: 'file', title, text });
-    } catch (err) {
-      if (!(err instanceof ExtractionError)) {
-        throw apiError(
-          HttpStatus.INTERNAL_SERVER_ERROR,
-          'failed to extract text from the uploaded file',
-        );
-      }
-      errors.push({ field, message: `${file.originalname}: ${err.message}` });
+    const err = result.reason as Error;
+    const name = files[i].originalname;
+    if (err instanceof ExtractionError) {
+      errors.push({ field: `files[${i}]`, message: `${name}: ${err.message}` });
+      continue;
     }
+    logger.error(`extracting ${JSON.stringify(name)} failed: ${err.message}`);
+    if (err instanceof ImageReadError) {
+      throw apiError(
+        HttpStatus.BAD_GATEWAY,
+        `${name}: the image could not be read right now; try again in a moment`,
+      );
+    }
+    throw apiError(
+      HttpStatus.INTERNAL_SERVER_ERROR,
+      `${name}: failed to extract text from the uploaded file`,
+    );
   }
   if (errors.length) throw invalidFields(errors);
   return entries;
